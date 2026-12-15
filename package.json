@@ -1,0 +1,15 @@
+{
+  "name": "flowsync",
+  "version": "1.0.0",
+  "private": true,
+  "description": "FlowSync - Gestão de Atividades Técnicas com RBAC, Auditoria e Integração Artia/GLPI",
+  "scripts": {
+    "dev:backend": "npm run dev --prefix backend",
+    "dev:frontend": "npm run dev --prefix frontend",
+    "build:backend": "npm run build --prefix backend",
+    "build:frontend": "npm run build --prefix frontend",
+    "db:generate": "npx --prefix backend prisma generate --schema=backend/prisma/schema.prisma",
+    "db:push": "npx --prefix backend prisma db push --schema=backend/prisma/schema.prisma",
+    "db:seed": "npm run db:seed --prefix backend"
+  }
+}

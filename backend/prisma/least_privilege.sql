@@ -1,0 +1,25 @@
+-- ============================================================================
+-- FlowSync - Script de Princípio do Menor Privilégio (PostgreSQL)
+-- Execute como administrador do banco após aplicar as migrations do Prisma.
+-- ============================================================================
+
+-- 1. Crie uma role dedicada para a aplicação (substitua a senha antes de executar)
+-- CREATE ROLE flowsync_app LOGIN PASSWORD 'SUBSTITUA_POR_SENHA_FORTE';
+
+-- 2. Revogue permissões amplas do schema public
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+
+-- 3. Conceda apenas acesso ao schema e operações DML estritamente necessárias
+GRANT USAGE ON SCHEMA public TO flowsync_app;
+
+-- Tabelas mutáveis: usuarios e atividades
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.usuarios TO flowsync_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.atividades TO flowsync_app;
+
+-- Tabela de auditoria IMUTÁVEL: apenas SELECT e INSERT (sem UPDATE nem DELETE)
+GRANT SELECT, INSERT ON TABLE public.atividade_logs TO flowsync_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.atividade_logs FROM flowsync_app;
+
+-- Garante que futuras tabelas não recebam permissões indevidas automaticamente
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  REVOKE ALL ON TABLES FROM flowsync_app;

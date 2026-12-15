@@ -1,0 +1,139 @@
+export type Perfil = 'COLABORADOR' | 'TECH_LEAD' | 'TV';
+
+export type TipoAtividade =
+  | 'PROJETO'
+  | 'PAINEL'
+  | 'TRANSFORMACAO_DIGITAL'
+  | 'CONTATO_GLPI';
+
+export type StatusAtividade =
+  | 'PROCESSO_VALIDACAO'
+  | 'ANDAMENTO'
+  | 'ESPERA'
+  | 'CONCLUIDO';
+
+export type Ambiente = 'VALIDACAO' | 'PRODUCAO';
+
+export type StatusSyncArtia =
+  | 'NAO_APLICAVEL'
+  | 'PENDENTE'
+  | 'SINCRONIZADO'
+  | 'ERRO';
+
+export type AcaoLog =
+  | 'CRIACAO'
+  | 'ATUALIZACAO'
+  | 'MUDANCA_STATUS'
+  | 'MUDANCA_AMBIENTE'
+  | 'VINCULO_COMMIT'
+  | 'SYNC_DUPLA_PAINEL'
+  | 'SYNC_ARTIA_SUCESSO'
+  | 'SYNC_ARTIA_ERRO'
+  | 'APONTAMENTO_HORAS_ARTIA';
+
+export interface Usuario {
+  id: string;
+  nome: string;
+  email?: string;
+  perfil: Perfil;
+  fotoPerfilUrl?: string | null;
+}
+
+export interface ApontamentoHoras {
+  id: string;
+  atividadeId: string;
+  usuarioId: string;
+  horas: number;
+  dataApontamento: string;
+  descricao: string;
+  artiaSyncStatus: StatusSyncArtia;
+  artiaLastSyncAt: string | null;
+  artiaSyncError: string | null;
+  criadoEm: string;
+  usuario: Pick<Usuario, 'id' | 'nome' | 'perfil' | 'fotoPerfilUrl'>;
+}
+
+export interface Atividade {
+  id: string;
+  titulo: string;
+  descricao: string | null;
+  tipo: TipoAtividade;
+  status: StatusAtividade;
+  ambiente: Ambiente | null;
+  linkArtia: string | null;
+  linkGlpi: string | null;
+  linkCommit: string | null;
+  syncArtiaAtualizado: boolean;
+  syncGlpiAtualizado: boolean;
+  artiaSyncStatus: StatusSyncArtia;
+  artiaLastSyncAt: string | null;
+  artiaSyncError: string | null;
+  responsavelId: string;
+  ultimaAtualizacaoPorId: string;
+  ultimaAtualizacaoEm: string;
+  criadoEm: string;
+  atualizadoEm: string;
+  responsavel: Usuario;
+  ultimaAtualizacaoPor: Usuario;
+}
+
+export interface AtividadeLog {
+  id: string;
+  atividadeId: string;
+  usuarioId: string;
+  acao: AcaoLog;
+  valorAnterior: Record<string, unknown> | null;
+  valorNovo: Record<string, unknown> | null;
+  criadoEm: string;
+  usuario: Usuario;
+  atividade?: {
+    id: string;
+    titulo: string;
+    tipo: TipoAtividade;
+    status: StatusAtividade;
+  };
+}
+
+export const TIPO_LABELS: Record<TipoAtividade, string> = {
+  PROJETO: 'Projeto',
+  PAINEL: 'Painel',
+  TRANSFORMACAO_DIGITAL: 'Transformação Digital',
+  CONTATO_GLPI: 'Contato / Demanda Simples',
+};
+
+export const STATUS_LABELS: Record<StatusAtividade, string> = {
+  PROCESSO_VALIDACAO: 'Processo de Validação',
+  ANDAMENTO: 'Andamento',
+  ESPERA: 'Espera',
+  CONCLUIDO: 'Concluído',
+};
+
+export const AMBIENTE_LABELS: Record<Ambiente, string> = {
+  VALIDACAO: 'Validação',
+  PRODUCAO: 'Produção',
+};
+
+export const ACAO_LOG_LABELS: Record<AcaoLog, string> = {
+  CRIACAO: 'Criação',
+  ATUALIZACAO: 'Atualização',
+  MUDANCA_STATUS: 'Mudança de Status',
+  MUDANCA_AMBIENTE: 'Mudança de Ambiente',
+  VINCULO_COMMIT: 'Vínculo de Commit',
+  SYNC_DUPLA_PAINEL: 'Sync Dupla (Painel)',
+  SYNC_ARTIA_SUCESSO: 'Artia Sincronizado',
+  SYNC_ARTIA_ERRO: 'Erro Sync Artia',
+  APONTAMENTO_HORAS_ARTIA: 'Apontamento de Horas (Artia)',
+};
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(date);
+}

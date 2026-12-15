@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Public Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+  /* Stitch FlowSync Material 3 Design Tokens */
+  --color-primary: #4f378a;
+  --color-on-primary: #ffffff;
+  --color-primary-container: #6750a4;
+  --color-on-primary-container: #e0d2ff;
+  --color-primary-fixed: #e9ddff;
+  --color-on-primary-fixed: #22005d;
+  --color-inverse-primary: #cfbcff;
+
+  --color-secondary: #63597c;
+  --color-on-secondary: #ffffff;
+  --color-secondary-container: #e1d4fd;
+  --color-on-secondary-container: #645a7d;
+  --color-secondary-fixed: #e9ddff;
+  --color-on-secondary-fixed: #1f1635;
+
+  --color-tertiary: #765b00;
+  --color-tertiary-container: #c9a74d;
+  --color-tertiary-fixed: #ffdf93;
+  --color-on-tertiary-fixed: #241a00;
+
+  --color-error: #ba1a1a;
+  --color-error-container: #ffdad6;
+  --color-on-error-container: #93000a;
+
+  --color-background: #fdf7ff;
+  --color-on-background: #1d1b20;
+  --color-surface: #fdf7ff;
+  --color-on-surface: #1d1b20;
+  --color-on-surface-variant: #494551;
+
+  --color-surface-container-lowest: #ffffff;
+  --color-surface-container-low: #f8f2fa;
+  --color-surface-container: #f2ecf4;
+  --color-surface-container-high: #ece6ee;
+  --color-surface-container-highest: #e6e0e9;
+
+  --color-outline: #7a7582;
+  --color-outline-variant: #cbc4d2;
+  --color-inverse-surface: #322f35;
+  --color-inverse-on-surface: #f5eff7;
+}
+
+@layer base {
+  body {
+    font-family: "Public Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+
+  .dark {
+    color-scheme: dark;
+  }
+}

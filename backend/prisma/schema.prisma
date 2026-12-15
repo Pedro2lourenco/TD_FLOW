@@ -1,0 +1,171 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Perfil {
+  COLABORADOR
+  TECH_LEAD
+  TV
+}
+
+enum TipoAtividade {
+  PROJETO
+  PAINEL
+  TRANSFORMACAO_DIGITAL
+  CONTATO_GLPI
+}
+
+enum StatusAtividade {
+  PROCESSO_VALIDACAO
+  ANDAMENTO
+  ESPERA
+  CONCLUIDO
+}
+
+enum Ambiente {
+  VALIDACAO
+  PRODUCAO
+}
+
+enum StatusSyncArtia {
+  NAO_APLICAVEL
+  PENDENTE
+  SINCRONIZADO
+  ERRO
+}
+
+enum AcaoLog {
+  CRIACAO
+  ATUALIZACAO
+  MUDANCA_STATUS
+  MUDANCA_AMBIENTE
+  VINCULO_COMMIT
+  SYNC_DUPLA_PAINEL
+  SYNC_ARTIA_SUCESSO
+  SYNC_ARTIA_ERRO
+  APONTAMENTO_HORAS_ARTIA
+}
+
+model Usuario {
+  id            String   @id @default(uuid()) @db.Uuid
+  nome          String   @db.VarChar(120)
+  email         String   @unique @db.VarChar(180)
+  senhaHash     String   @map("senha_hash") @db.VarChar(255)
+  fotoPerfilUrl String?  @map("foto_perfil_url") @db.Text
+  perfil        Perfil   @default(COLABORADOR)
+  ativo         Boolean  @default(true)
+  criadoEm      DateTime @default(now()) @map("criado_em")
+  atualizadoEm  DateTime @updatedAt @map("atualizado_em")
+
+  atividadesResponsavel     Atividade[]        @relation("AtividadeResponsavel")
+  atividadesUltimaAlteracao Atividade[]        @relation("AtividadeUltimaAtualizacaoPor")
+  logs                      AtividadeLog[]
+  apontamentosHoras         ApontamentoHoras[]
+
+  @@index([perfil])
+  @@map("usuarios")
+}
+
+model TokenCadastro {
+  id               String   @id @default(uuid()) @db.Uuid
+  nome             String   @db.VarChar(120)
+  email            String   @db.VarChar(180)
+  perfilSolicitado Perfil   @default(COLABORADOR) @map("perfil_solicitado")
+  tokenHash        String   @map("token_hash") @db.VarChar(128)
+  usado            Boolean  @default(false)
+  tentativas       Int      @default(0)
+  expiraEm         DateTime @map("expira_em")
+  criadoEm         DateTime @default(now()) @map("criado_em")
+
+  @@index([email, usado])
+  @@index([expiraEm])
+  @@map("tokens_cadastro")
+}
+
+model Atividade {
+  id        String          @id @default(uuid()) @db.Uuid
+  titulo    String          @db.VarChar(200)
+  descricao String?         @db.Text
+  tipo      TipoAtividade
+  status    StatusAtividade @default(ANDAMENTO)
+  ambiente  Ambiente?
+
+  linkArtia  String? @map("link_artia") @db.VarChar(500)
+  linkGlpi   String? @map("link_glpi") @db.VarChar(500)
+  linkCommit String? @map("link_commit") @db.VarChar(500)
+
+  // Indicadores de sincronização dupla (regra específica de PAINEL)
+  syncArtiaAtualizado Boolean @default(false) @map("sync_artia_atualizado")
+  syncGlpiAtualizado  Boolean @default(false) @map("sync_glpi_atualizado")
+
+  // Estado da integração automática com a API do Artia
+  artiaSyncStatus StatusSyncArtia @default(NAO_APLICAVEL) @map("artia_sync_status")
+  artiaLastSyncAt DateTime?       @map("artia_last_sync_at")
+  artiaSyncError  String?         @map("artia_sync_error") @db.Text
+
+  // Relacionamento de posse e rastreabilidade da última atualização
+  responsavelId          String   @map("responsavel_id") @db.Uuid
+  ultimaAtualizacaoPorId String   @map("ultima_atualizacao_por_id") @db.Uuid
+  ultimaAtualizacaoEm    DateTime @default(now()) @map("ultima_atualizacao_em")
+
+  criadoEm     DateTime @default(now()) @map("criado_em")
+  atualizadoEm DateTime @updatedAt @map("atualizado_em")
+
+  responsavel          Usuario            @relation("AtividadeResponsavel", fields: [responsavelId], references: [id], onDelete: Restrict)
+  ultimaAtualizacaoPor Usuario            @relation("AtividadeUltimaAtualizacaoPor", fields: [ultimaAtualizacaoPorId], references: [id], onDelete: Restrict)
+  logs                 AtividadeLog[]
+  apontamentosHoras    ApontamentoHoras[]
+
+  @@index([responsavelId])
+  @@index([tipo])
+  @@index([status])
+  @@index([ambiente])
+  @@index([artiaSyncStatus])
+  @@index([ultimaAtualizacaoEm(sort: Desc)])
+  @@map("atividades")
+}
+
+model ApontamentoHoras {
+  id              String          @id @default(uuid()) @db.Uuid
+  atividadeId     String          @map("atividade_id") @db.Uuid
+  usuarioId       String          @map("usuario_id") @db.Uuid
+  horas           Float
+  dataApontamento DateTime        @map("data_apontamento")
+  descricao       String          @db.VarChar(500)
+  artiaSyncStatus StatusSyncArtia @default(PENDENTE) @map("artia_sync_status")
+  artiaLastSyncAt DateTime?       @map("artia_last_sync_at")
+  artiaSyncError  String?         @map("artia_sync_error") @db.Text
+  criadoEm        DateTime        @default(now()) @map("criado_em")
+
+  atividade Atividade @relation(fields: [atividadeId], references: [id], onDelete: Cascade)
+  usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+
+  @@index([atividadeId, dataApontamento(sort: Desc)])
+  @@index([usuarioId])
+  @@index([artiaSyncStatus])
+  @@map("apontamentos_horas")
+}
+
+model AtividadeLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  atividadeId   String   @map("atividade_id") @db.Uuid
+  usuarioId     String   @map("usuario_id") @db.Uuid
+  acao          AcaoLog
+  valorAnterior Json?    @map("valor_anterior")
+  valorNovo     Json?    @map("valor_novo")
+  criadoEm      DateTime @default(now()) @map("criado_em")
+
+  atividade Atividade @relation(fields: [atividadeId], references: [id], onDelete: Cascade)
+  usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Restrict)
+
+  @@index([atividadeId, criadoEm(sort: Desc)])
+  @@index([usuarioId])
+  @@index([acao])
+  @@index([criadoEm(sort: Desc)])
+  @@map("atividade_logs")
+}

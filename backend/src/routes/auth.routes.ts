@@ -216,6 +216,20 @@ router.post(
       return;
     }
 
+    // Não substitui um código ainda válido: senão qualquer um cancelaria o cadastro de outra
+    // pessoa (e lotaria o e-mail do responsável) só pedindo códigos novos para o mesmo e-mail.
+    const codigoAtivo = await prisma.tokenCadastro.findFirst({
+      where: { email, usado: false, expiraEm: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (codigoAtivo) {
+      res.status(429).json({
+        error:
+          'Já existe um código válido para este e-mail. Aguarde ele expirar (5 minutos) para pedir outro.',
+      });
+      return;
+    }
+
     const codigo = String(crypto.randomInt(100000, 1000000));
     const tokenHash = sha256(codigo);
     const expiraEm = new Date(Date.now() + TOKEN_TTL_MS);
@@ -440,8 +454,17 @@ router.post('/logout', (_req, res) => {
   res.json({ message: 'Logout realizado com sucesso.' });
 });
 
-router.get('/me', authenticate, (req, res) => {
-  res.json({ usuario: req.user });
-});
+router.get(
+  '/me',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    // A foto (até ~200KB) só é lida aqui, não em todo pedido autenticado
+    const foto = await prisma.usuario.findUnique({
+      where: { id: req.user!.id },
+      select: { fotoPerfilUrl: true },
+    });
+    res.json({ usuario: { ...req.user, fotoPerfilUrl: foto?.fotoPerfilUrl ?? null } });
+  })
+);
 
 export default router;

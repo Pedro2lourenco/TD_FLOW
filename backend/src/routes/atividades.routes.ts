@@ -20,6 +20,7 @@ import {
 import {
   apontarHorasNoArtia,
   sincronizarComArtia,
+  verificarAcessoAtividadeArtia,
 } from '../services/artia.service';
 
 const router = Router();
@@ -51,7 +52,6 @@ function getAtividadeInclude(includeEmail: boolean) {
         nome: true,
         email: includeEmail,
         perfil: true,
-        fotoPerfilUrl: true,
       },
     },
     ultimaAtualizacaoPor: {
@@ -60,7 +60,6 @@ function getAtividadeInclude(includeEmail: boolean) {
         nome: true,
         email: includeEmail,
         perfil: true,
-        fotoPerfilUrl: true,
       },
     },
   } satisfies Prisma.AtividadeInclude;
@@ -226,6 +225,14 @@ router.post(
       responsavelId = alvo.id;
     }
 
+    if (data.linkArtia) {
+      const erroArtia = await verificarAcessoAtividadeArtia(user, data.linkArtia);
+      if (erroArtia) {
+        res.status(403).json({ error: erroArtia });
+        return;
+      }
+    }
+
     const agora = new Date();
     const inicialArtiaStatus = data.linkArtia
       ? StatusSyncArtia.PENDENTE
@@ -382,6 +389,22 @@ router.patch(
       responsavelIdFinal = alvo.id;
     }
 
+    if (data.linkArtia && data.linkArtia !== existente.linkArtia) {
+      const erroArtia = await verificarAcessoAtividadeArtia(user, data.linkArtia);
+      if (erroArtia) {
+        res.status(403).json({ error: erroArtia });
+        return;
+      }
+    }
+
+    // Só comenta no Artia quando muda algo que aparece no comentário (evita spam e espera de até 15s)
+    const precisaSincronizarArtia =
+      Boolean(data.linkArtia) &&
+      (data.linkArtia !== existente.linkArtia ||
+        data.titulo !== existente.titulo ||
+        data.status !== existente.status ||
+        data.ambiente !== existente.ambiente);
+
     const agora = new Date();
 
     // Atualização atômica da atividade + gravação de logs de auditoria
@@ -400,9 +423,11 @@ router.patch(
           syncArtiaAtualizado: data.syncArtiaAtualizado,
           syncGlpiAtualizado: data.syncGlpiAtualizado,
           responsavelId: responsavelIdFinal,
-          artiaSyncStatus: data.linkArtia
-            ? StatusSyncArtia.PENDENTE
-            : StatusSyncArtia.NAO_APLICAVEL,
+          artiaSyncStatus: !data.linkArtia
+            ? StatusSyncArtia.NAO_APLICAVEL
+            : precisaSincronizarArtia
+              ? StatusSyncArtia.PENDENTE
+              : existente.artiaSyncStatus,
           ultimaAtualizacaoPorId: user.id,
           ultimaAtualizacaoEm: agora,
         },
@@ -412,7 +437,7 @@ router.patch(
       return updated;
     });
 
-    if (atualizada.linkArtia) {
+    if (precisaSincronizarArtia) {
       await sincronizarComArtia(atualizada, user.id, 'ATUALIZACAO');
     }
 
@@ -631,6 +656,33 @@ router.post(
     if (apontamento.artiaSyncStatus === StatusSyncArtia.SINCRONIZADO) {
       res.status(409).json({
         error: 'Este apontamento já foi sincronizado com o Artia.',
+      });
+      return;
+    }
+
+    // Reserva atômica: de dois reenvios simultâneos só um passa, senão as horas entram em dobro no Artia.
+    // Um PENDENTE parado há mais de 2 min (ex.: servidor caiu no meio do envio) pode ser reenviado.
+    const agora = new Date();
+    const limitePendente = new Date(agora.getTime() - 2 * 60 * 1000);
+    const reservado = await prisma.apontamentoHoras.updateMany({
+      where: {
+        id: apontamento.id,
+        OR: [
+          { artiaSyncStatus: StatusSyncArtia.ERRO },
+          {
+            artiaSyncStatus: StatusSyncArtia.PENDENTE,
+            OR: [
+              { artiaLastSyncAt: { lt: limitePendente } },
+              { artiaLastSyncAt: null, criadoEm: { lt: limitePendente } },
+            ],
+          },
+        ],
+      },
+      data: { artiaSyncStatus: StatusSyncArtia.PENDENTE, artiaLastSyncAt: agora },
+    });
+    if (reservado.count !== 1) {
+      res.status(409).json({
+        error: 'Este apontamento já está sendo enviado ao Artia. Aguarde e atualize a tela.',
       });
       return;
     }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Ambiente, StatusAtividade, TipoAtividade } from '@prisma/client';
+import { env } from '../config/env';
 
 const httpsUrlSchema = z
   .string()
@@ -24,6 +25,27 @@ const optionalHttpsUrl = z
     return val.trim();
   });
 
+// O ID da atividade no Artia sai deste link e a conta de serviço escreve nele:
+// só aceitamos links da conta configurada, nunca de outro host.
+export function isLinkArtiaDaConta(link: string): boolean {
+  try {
+    const url = new URL(link);
+    if (url.protocol !== 'https:' || url.hostname !== 'app.artia.com') return false;
+    return !env.ARTIA_ACCOUNT_ID || url.pathname.startsWith(`/a/${env.ARTIA_ACCOUNT_ID}/`);
+  } catch {
+    return false;
+  }
+}
+
+const optionalLinkArtia = optionalHttpsUrl.refine(
+  (val) => val === null || isLinkArtiaDaConta(val),
+  {
+    message: env.ARTIA_ACCOUNT_ID
+      ? `O Link do Artia deve ser da conta configurada (https://app.artia.com/a/${env.ARTIA_ACCOUNT_ID}/...)`
+      : 'O Link do Artia deve começar com https://app.artia.com/',
+  }
+);
+
 export const baseAtividadeSchema = z.object({
   titulo: z
     .string()
@@ -36,7 +58,7 @@ export const baseAtividadeSchema = z.object({
   tipo: z.nativeEnum(TipoAtividade),
   status: z.nativeEnum(StatusAtividade).default(StatusAtividade.ANDAMENTO),
   ambiente: z.union([z.nativeEnum(Ambiente), z.null(), z.undefined()]).optional(),
-  linkArtia: optionalHttpsUrl.optional(),
+  linkArtia: optionalLinkArtia.optional(),
   linkGlpi: optionalHttpsUrl.optional(),
   linkCommit: optionalHttpsUrl.optional(),
   syncArtiaAtualizado: z.boolean().optional().default(false),

@@ -9,7 +9,6 @@ export interface AuthUser {
   nome: string;
   email: string;
   perfil: Perfil;
-  fotoPerfilUrl: string | null;
 }
 
 declare global {
@@ -64,7 +63,6 @@ export async function authenticate(
         nome: true,
         email: true,
         perfil: true,
-        fotoPerfilUrl: true,
         ativo: true,
       },
     });
@@ -79,7 +77,6 @@ export async function authenticate(
       nome: usuario.nome,
       email: usuario.email,
       perfil: usuario.perfil,
-      fotoPerfilUrl: usuario.fotoPerfilUrl,
     };
 
     next();

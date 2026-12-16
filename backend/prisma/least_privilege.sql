@@ -15,6 +15,10 @@ GRANT USAGE ON SCHEMA public TO flowsync_app;
 -- Tabelas mutáveis: usuarios e atividades
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.usuarios TO flowsync_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.atividades TO flowsync_app;
+-- Códigos de cadastro (criados, marcados como usados e com tentativas incrementadas)
+GRANT SELECT, INSERT, UPDATE ON TABLE public.tokens_cadastro TO flowsync_app;
+-- Apontamentos de horas (criados e atualizados com o estado de sincronização com o Artia)
+GRANT SELECT, INSERT, UPDATE ON TABLE public.apontamentos_horas TO flowsync_app;
 
 -- Tabela de auditoria IMUTÁVEL: apenas SELECT e INSERT (sem UPDATE nem DELETE)
 GRANT SELECT, INSERT ON TABLE public.atividade_logs TO flowsync_app;

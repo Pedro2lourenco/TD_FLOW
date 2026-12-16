@@ -77,6 +77,23 @@ export interface Atividade {
   ultimaAtualizacaoPor: Usuario;
 }
 
+export interface ArtiaPendingActivity {
+  artiaActivityId: string;
+  accountId: number;
+  folderId: number | null;
+  pasta: string | null;
+  titulo: string;
+  statusArtia: string;
+  percentualConcluido: number;
+  esforcoEstimado: number | null;
+  esforcoReal: number | null;
+  prazoEstimado: string | null;
+  responsavelArtia: string | null;
+  ehResponsavel: boolean;
+  linkArtia: string;
+  jaImportada: boolean;
+}
+
 export interface AtividadeLog {
   id: string;
   atividadeId: string;

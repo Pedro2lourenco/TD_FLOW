@@ -1,4 +1,10 @@
-import { ApontamentoHoras, Atividade, AtividadeLog, Usuario } from './types';
+import {
+  ApontamentoHoras,
+  ArtiaPendingActivity,
+  Atividade,
+  AtividadeLog,
+  Usuario,
+} from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -147,4 +153,29 @@ export const api = {
   },
 
   listarUsuarios: () => request<{ usuarios: Usuario[] }>('/api/usuarios'),
+
+  listarPendentesArtia: (usuarioId?: string) => {
+    const qs = usuarioId ? `?usuarioId=${encodeURIComponent(usuarioId)}` : '';
+    return request<{
+      artiaUserNome: string | null;
+      accountId: number;
+      alvoUsuarioId: string;
+      atividades: ArtiaPendingActivity[];
+    }>(`/api/artia/pendentes${qs}`);
+  },
+
+  importarAtividadeArtia: (payload: {
+    artiaActivityId: string;
+    folderId?: number | null;
+    titulo: string;
+    descricao?: string | null;
+    tipo: string;
+    status: string;
+    ambiente?: string | null;
+    responsavelId?: string;
+  }) =>
+    request<{ atividade: Atividade }>('/api/artia/importar', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

@@ -9,6 +9,7 @@ import authRoutes from './routes/auth.routes';
 import atividadesRoutes from './routes/atividades.routes';
 import logsRoutes from './routes/logs.routes';
 import usuariosRoutes from './routes/usuarios.routes';
+import artiaRoutes from './routes/artia.routes';
 import { authenticate, requireRole } from './middleware/auth';
 import { Perfil } from '@prisma/client';
 import { getArtiaConfigStatus } from './services/artia.service';
@@ -17,7 +18,7 @@ import { getGlpiConfigStatus } from './services/glpi.service';
 export function createApp() {
   const app = express();
 
-  app.set('trust proxy', 1);
+  app.set('trust proxy', env.TRUST_PROXY);
 
   // Cabeçalhos de segurança HTTP
   app.use(helmet());
@@ -64,6 +65,7 @@ export function createApp() {
   app.use('/api/atividades', atividadesRoutes);
   app.use('/api/logs', logsRoutes);
   app.use('/api/usuarios', usuariosRoutes);
+  app.use('/api/artia', artiaRoutes);
 
   // Tratamento global de erros sem vazar detalhes sensíveis
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {

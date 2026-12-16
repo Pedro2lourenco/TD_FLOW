@@ -1,5 +1,5 @@
 const SENSITIVE_KEY_PATTERN =
-  /(password|senha|token|secret|authorization|cookie|jwt|api[_-]?key|database_url)/i;
+  /(password|senha|token|secret|client[_-]?id|authorization|cookie|jwt|api[_-]?key|database_url)/i;
 
 const BEARER_PATTERN = /(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi;
 const URL_CREDS_PATTERN = /(https?:\/\/|postgresql:\/\/)([^:@\s]+):([^@\s]+)@/gi;

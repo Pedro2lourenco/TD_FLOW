@@ -1,0 +1,128 @@
+// Testes de defesa (RBAC, cadastro, rate limit, link do Artia).
+// Não tocam no banco: o Prisma é substituído por dublês e a DATABASE_URL aponta para uma porta fechada.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+
+process.env.DATABASE_URL = 'postgresql://teste:teste@127.0.0.1:1/inexistente?sslmode=require';
+process.env.JWT_SECRET = 'segredo-de-teste-com-mais-de-32-caracteres-123456';
+process.env.NODE_ENV = 'test';
+process.env.TRUST_PROXY = '0';
+process.env.ARTIA_ACCOUNT_ID = '123';
+process.env.SMTP_HOST = '';
+
+const COLAB = { id: '11111111-1111-4111-8111-111111111111', perfil: 'COLABORADOR' };
+const OUTRO = { id: '22222222-2222-4222-8222-222222222222', perfil: 'COLABORADOR' };
+const TV = { id: '33333333-3333-4333-8333-333333333333', perfil: 'TV' };
+const USUARIOS = [COLAB, OUTRO, TV];
+const ATIVIDADE_DO_OUTRO = '44444444-4444-4444-8444-444444444444';
+
+let server: Server;
+let base: string;
+let sign: (u: { id: string; perfil: any }) => string;
+let validar: (raw: unknown) => { success: boolean };
+const chamadas: Record<string, unknown[]> = {};
+let proximoUpdateManyCount = 1;
+let codigoAtivo: unknown = null;
+
+before(async () => {
+  const { prisma } = await import('../src/lib/prisma');
+  const registra = (nome: string, retorno: (arg: any) => unknown) => async (arg: any) => {
+    (chamadas[nome] ??= []).push(arg);
+    return retorno(arg);
+  };
+  // Dublês do Prisma: qualquer método não previsto cai na DATABASE_URL falsa e falha.
+  Object.assign(prisma, {
+    usuario: {
+      findUnique: registra('usuario.findUnique', ({ where }) => {
+        const u = USUARIOS.find((x) => x.id === where.id);
+        return u ? { ...u, nome: 'Teste', email: `${u.id}@t.local`, ativo: true } : null;
+      }),
+    },
+    atividade: {
+      findMany: registra('atividade.findMany', () => []),
+      findUnique: registra('atividade.findUnique', ({ where }) =>
+        where.id === ATIVIDADE_DO_OUTRO
+          ? { id: ATIVIDADE_DO_OUTRO, responsavelId: OUTRO.id, linkArtia: 'https://app.artia.com/a/123/activities/9' }
+          : null
+      ),
+    },
+    apontamentoHoras: {
+      findFirst: registra('apontamentoHoras.findFirst', () => ({ id: 'a', artiaSyncStatus: 'ERRO' })),
+      updateMany: registra('apontamentoHoras.updateMany', () => ({ count: proximoUpdateManyCount })),
+    },
+    tokenCadastro: {
+      findFirst: registra('tokenCadastro.findFirst', () => codigoAtivo),
+    },
+  });
+
+  ({ signAuthToken: sign } = await import('../src/middleware/auth'));
+  ({ validateAndNormalizeAtividade: validar } = await import('../src/validators/atividade.validator'));
+  const { createApp } = await import('../src/app');
+  server = createApp().listen(0);
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+after(() => server.close());
+
+const comoUsuario = (u: { id: string; perfil: string }, init: RequestInit = {}) => ({
+  ...init,
+  headers: { 'Content-Type': 'application/json', Cookie: `flowsync_session=${sign(u)}`, ...(init.headers ?? {}) },
+});
+
+test('COLABORADOR recebe 403 ao abrir atividade de outra pessoa', async () => {
+  const res = await fetch(`${base}/api/atividades/${ATIVIDADE_DO_OUTRO}`, comoUsuario(COLAB));
+  assert.equal(res.status, 403);
+});
+
+test('COLABORADOR só lista as próprias atividades, mesmo pedindo outro responsável', async () => {
+  chamadas['atividade.findMany'] = [];
+  await fetch(`${base}/api/atividades?responsavelId=${OUTRO.id}`, comoUsuario(COLAB));
+  const arg = chamadas['atividade.findMany'][0] as { where: { responsavelId: string } };
+  assert.equal(arg.where.responsavelId, COLAB.id);
+});
+
+test('conta TV recebe 403 ao tentar criar atividade', async () => {
+  const res = await fetch(`${base}/api/atividades`, comoUsuario(TV, { method: 'POST', body: '{}' }));
+  assert.equal(res.status, 403);
+});
+
+test('Link do Artia de outro host ou de outra conta é recusado', () => {
+  const base = { titulo: 'Teste', tipo: 'TRANSFORMACAO_DIGITAL' };
+  assert.equal(validar({ ...base, linkArtia: 'https://qualquer-site.com/999' }).success, false);
+  assert.equal(validar({ ...base, linkArtia: 'https://app.artia.com/a/999/activities/1' }).success, false);
+  assert.equal(validar({ ...base, linkArtia: 'https://app.artia.com/a/123/activities/1' }).success, true);
+});
+
+test('reenvio de apontamento já reservado por outro pedido devolve 409 (sem lançar horas em dobro)', async () => {
+  proximoUpdateManyCount = 0;
+  const res = await fetch(
+    `${base}/api/atividades/${ATIVIDADE_DO_OUTRO}/apontamentos/55555555-5555-4555-8555-555555555555/sync-artia`,
+    comoUsuario({ id: OUTRO.id, perfil: 'COLABORADOR' }, { method: 'POST' })
+  );
+  assert.equal(res.status, 409);
+});
+
+test('pedir código de cadastro com outro código ainda válido devolve 429', async () => {
+  codigoAtivo = { id: 'x' };
+  const res = await fetch(`${base}/api/auth/register/request-token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nome: 'Fulano', email: 'novo@t.local' }),
+  });
+  assert.equal(res.status, 429);
+});
+
+test('rate limit do login não é burlado com X-Forwarded-For falso', async () => {
+  const statuses: number[] = [];
+  for (let i = 0; i < 11; i++) {
+    const res = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `10.0.0.${i}` },
+      body: '{}',
+    });
+    statuses.push(res.status);
+  }
+  assert.equal(statuses.at(-1), 429);
+});

@@ -22,9 +22,12 @@ const envSchema = z.object({
   JWT_SECRET: z
     .string()
     .min(32, 'JWT_SECRET deve ter pelo menos 32 caracteres')
-    .default('dev-only-flowsync-jwt-secret-change-in-production-64-chars-minimum'),
+    // Sem valor padrão: uma chave conhecida permitiria forjar sessões de qualquer usuário
+    .refine((v) => !v.startsWith('substitua-'), 'JWT_SECRET ainda está com o valor de exemplo do .env.example'),
   JWT_EXPIRES_IN: z.string().default('8h'),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  // Nº de proxies reversos confiáveis na frente da API (0 = acesso direto). Valor errado permite falsificar o IP no rate limit.
+  TRUST_PROXY: z.coerce.number().int().min(0).default(0),
 
   // Aprovação de criação de conta (token de 5 min) e convite restrito TECH_LEAD
   ADMIN_APPROVAL_EMAIL: z
@@ -45,10 +48,13 @@ const envSchema = z.object({
   SMTP_FROM: z.string().optional().default('FlowSync <no-reply@flowsync.local>'),
 
   // Integração real com Artia (ambiente de teste/produção)
-  ARTIA_API_URL: z.string().url().default('https://app.artia.com/graphql'),
-  ARTIA_API_TOKEN: z.string().optional().default(''),
+  ARTIA_API_URL: z.string().url().default('https://api.artia.com/graphql'),
+  ARTIA_CLIENT_ID: z.string().optional().default(''),
+  ARTIA_CLIENT_SECRET: z.string().optional().default(''),
+  ARTIA_ORGANIZATION_ID: z.string().optional().default(''),
   ARTIA_ACCOUNT_ID: z.string().optional().default(''),
-  ARTIA_SYNC_TIMEOUT_MS: z.coerce.number().int().positive().default(8000),
+  ARTIA_API_TOKEN: z.string().optional().default(''),
+  ARTIA_SYNC_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
 
   // Integração real com GLPI (ambiente de teste/produção)
   GLPI_API_URL: z.string().optional().default(''),
@@ -64,14 +70,6 @@ if (!parsed.success) {
   for (const issue of parsed.error.issues) {
     console.error(` - ${issue.path.join('.')}: ${issue.message}`);
   }
-  process.exit(1);
-}
-
-if (
-  parsed.data.NODE_ENV === 'production' &&
-  parsed.data.JWT_SECRET.startsWith('dev-only-')
-) {
-  console.error('JWT_SECRET padrão não pode ser usado em produção.');
   process.exit(1);
 }
 

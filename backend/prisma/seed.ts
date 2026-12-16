@@ -8,55 +8,15 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const prisma = new PrismaClient();
 
-const DEMO_TITLES = [
-  'API de Integração ERP v2',
-  'Painel Executivo de SLA Operacional',
-  'Automação de Onboarding de Fornecedores',
-  'Ajuste de permissão de acesso VPN - Financeiro',
-];
-
-const DEMO_EMAILS = [
-  'ana@flowsync.local',
-  'bruno@flowsync.local',
-];
-
 /**
- * Script de preparação de ambiente limpo (sem atividades fictícias/mockadas).
- * - Remove dados de demonstração antigos se existirem.
- * - Opcionalmente cria/atualiza contas iniciais de TECH_LEAD e TV apenas quando
- *   explicitamente informadas via variáveis de ambiente.
+ * Cria/atualiza as contas iniciais de TECH_LEAD e TV, apenas quando informadas via
+ * variáveis de ambiente. Não apaga nada: a antiga limpeza de "demonstração" por título
+ * removia também atividades reais (e seus logs) com o mesmo nome.
  */
 async function main() {
   console.log('Preparando banco do FlowSync para ambiente de teste real...');
 
-  // 1. Remove atividades fictícias antigas de demonstração (logs em cascata)
-  const deletedActivities = await prisma.atividade.deleteMany({
-    where: { titulo: { in: DEMO_TITLES } },
-  });
-  if (deletedActivities.count > 0) {
-    console.log(
-      `Removidas ${deletedActivities.count} atividade(s) fictícia(s) de demonstração.`
-    );
-  }
-
-  // Remove usuários fictícios antigos apenas se não possuírem atividades reais vinculadas
-  for (const demoEmail of DEMO_EMAILS) {
-    const user = await prisma.usuario.findUnique({ where: { email: demoEmail } });
-    if (user) {
-      const refs = await prisma.atividade.count({
-        where: {
-          OR: [{ responsavelId: user.id }, { ultimaAtualizacaoPorId: user.id }],
-        },
-      });
-      if (refs === 0) {
-        await prisma.atividadeLog.deleteMany({ where: { usuarioId: user.id } });
-        await prisma.usuario.delete({ where: { id: user.id } });
-        console.log(`Usuário fictício removido: ${demoEmail}`);
-      }
-    }
-  }
-
-  // 2. Bootstrap opcional de Tech Lead via variáveis de ambiente
+  // Bootstrap opcional de Tech Lead via variáveis de ambiente
   const leadEmail = process.env.BOOTSTRAP_TECH_LEAD_EMAIL?.trim().toLowerCase();
   const leadPass = process.env.BOOTSTRAP_TECH_LEAD_PASSWORD?.trim();
   const leadNome = process.env.BOOTSTRAP_TECH_LEAD_NOME?.trim() || 'Tech Lead';
@@ -76,7 +36,7 @@ async function main() {
     console.log(`Conta TECH_LEAD configurada: ${leadEmail}`);
   }
 
-  // 3. Bootstrap opcional da conta dedicada TV via variáveis de ambiente
+  // Bootstrap opcional da conta dedicada TV via variáveis de ambiente
   const tvEmail = process.env.TV_ACCOUNT_EMAIL?.trim().toLowerCase();
   const tvPass = process.env.TV_ACCOUNT_PASSWORD?.trim();
   const tvNome = process.env.TV_ACCOUNT_NOME?.trim() || 'Telão da Equipe (TV)';

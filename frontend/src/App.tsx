@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ClipboardList,
   Clock,
+  Download,
   History,
   LogOut,
   Monitor,
@@ -36,6 +37,7 @@ import { FlowSyncLogo } from './components/FlowSyncLogo';
 import { UserAvatar } from './components/UserAvatar';
 import { ProfilePhotoModal } from './components/ProfilePhotoModal';
 import { ApontamentoHorasModal } from './components/ApontamentoHorasModal';
+import { ImportArtiaModal } from './components/ImportArtiaModal';
 import {
   ATIVIDADES_GRID_COLS,
   ATIVIDADES_GRID_COLS_TV,
@@ -96,6 +98,7 @@ export function App() {
   const [atividadeLogsAlvo, setAtividadeLogsAlvo] = useState<Atividade | null>(null);
   const [modalFotoAberto, setModalFotoAberto] = useState(false);
   const [modalHorasAberto, setModalHorasAberto] = useState(false);
+  const [modalImportArtiaAberto, setModalImportArtiaAberto] = useState(false);
   const [atividadeHorasAlvo, setAtividadeHorasAlvo] = useState<Atividade | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(
@@ -382,10 +385,24 @@ export function App() {
     );
   }
 
-  const atividadesExibidas =
+  // A API não manda mais a foto (base64, até ~200KB) dentro de cada atividade:
+  // ela vem uma vez por pessoa, da lista da equipe e do usuário logado.
+  const fotoPorUsuario = new Map(equipe.map((u) => [u.id, u.fotoPerfilUrl ?? null]));
+  fotoPorUsuario.set(usuario.id, usuario.fotoPerfilUrl ?? null);
+  const comFoto = <T extends { id: string }>(u: T): T & { fotoPerfilUrl: string | null } => ({
+    ...u,
+    fotoPerfilUrl: fotoPorUsuario.get(u.id) ?? null,
+  });
+
+  const atividadesExibidas = (
     isCarouselDriving && activeTvColab
       ? atividades.filter((a) => a.responsavelId === activeTvColab.id)
-      : atividades;
+      : atividades
+  ).map((a) => ({
+    ...a,
+    responsavel: comFoto(a.responsavel),
+    ultimaAtualizacaoPor: comFoto(a.ultimaAtualizacaoPor),
+  }));
 
   const totalAtividades = atividadesExibidas.length;
   const totalEmValidacao = atividadesExibidas.filter(
@@ -548,6 +565,17 @@ export function App() {
                   className="bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] placeholder:text-outline pl-9 pr-3 py-1.5 rounded-lg text-xs xl:text-sm border-none focus:outline-none focus:ring-2 focus:ring-primary dark:focus:ring-inverse-primary w-44 xl:w-56"
                 />
               </div>
+            )}
+
+            {!panelReadOnly && (
+              <button
+                onClick={() => setModalImportArtiaAberto(true)}
+                title="Importar atividades pendentes do Artia"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-surface-container dark:bg-[#2b2930] hover:bg-surface-container-high dark:hover:bg-[#322f35] text-on-surface dark:text-[#e6e0e9] px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer"
+              >
+                <Download className="h-4 w-4 shrink-0 text-primary dark:text-inverse-primary" />
+                <span className="hidden md:inline">Importar Artia</span>
+              </button>
             )}
 
             {!panelReadOnly && (
@@ -1133,6 +1161,21 @@ export function App() {
           onClose={() => {
             setModalHorasAberto(false);
             setAtividadeHorasAlvo(null);
+          }}
+        />
+      )}
+
+      {modalImportArtiaAberto && !panelReadOnly && (
+        <ImportArtiaModal
+          usuarioAtual={usuario}
+          equipe={equipe}
+          onClose={() => setModalImportArtiaAberto(false)}
+          onImported={(titulo) => {
+            carregarAtividades(true);
+            setFeedback({
+              tipo: 'ok',
+              texto: `Atividade "${titulo}" importada do Artia com sucesso.`,
+            });
           }}
         />
       )}

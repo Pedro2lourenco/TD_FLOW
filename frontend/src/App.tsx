@@ -24,6 +24,8 @@ import { api, ApiError } from './api';
 import { useTheme } from './hooks/useTheme';
 import { useTvAutoScroll } from './hooks/useTvAutoScroll';
 import {
+  ArtiaPendingActivity,
+  ArtiaTeamMember,
   Atividade,
   STATUS_LABELS,
   StatusAtividade,
@@ -38,6 +40,7 @@ import { UserAvatar } from './components/UserAvatar';
 import { ProfilePhotoModal } from './components/ProfilePhotoModal';
 import { ApontamentoHorasModal } from './components/ApontamentoHorasModal';
 import { ImportArtiaModal } from './components/ImportArtiaModal';
+import { SprintHorasPanel } from './components/SprintHorasPanel';
 import {
   ATIVIDADES_GRID_COLS,
   ATIVIDADES_GRID_COLS_TV,
@@ -66,6 +69,64 @@ const TV_OVERVIEW_SECONDS = 300; // 5 minutos — Visão Geral (Todos os Colabor
 const TV_COLLAB_SECONDS = 30; // 30 segundos por colaborador
 const TV_POLL_INTERVAL_MS = 15000; // Atualização automática em segundo plano (15s)
 
+function mapArtiaStatus(statusArtia: string): StatusAtividade {
+  if (/valida/i.test(statusArtia)) return 'PROCESSO_VALIDACAO';
+  if (/andamento|execu|desenvolv/i.test(statusArtia)) return 'ANDAMENTO';
+  if (/conclu/i.test(statusArtia)) return 'CONCLUIDO';
+  return 'ESPERA';
+}
+
+function extrairArtiaIdDeLink(link: string | null): string | null {
+  if (!link) return null;
+  const m = link.match(/(\d+)(?:\/?$|\?)/);
+  return m ? m[1] : null;
+}
+
+function artiaItemParaAtividade(
+  item: ArtiaPendingActivity,
+  fallbackNome: string,
+  fallbackPerfil: Usuario['perfil'],
+  atualizadoEm: string
+): Atividade {
+  const respNome = item.responsavelArtia || fallbackNome;
+  const resp: Usuario = {
+    id: `artia-user:${respNome}`,
+    nome: respNome,
+    perfil: fallbackPerfil,
+    fotoPerfilUrl: null,
+  };
+  const descParts = [
+    item.pasta ? `Pasta: ${item.pasta}` : null,
+    `Artia: ${item.statusArtia}`,
+    item.prazoEstimado ? `Prazo: ${item.prazoEstimado}` : null,
+    item.esforcoReal ? `${item.esforcoReal.toFixed(1)}h` : null,
+  ].filter(Boolean);
+
+  return {
+    id: `artia:${item.artiaActivityId}`,
+    titulo: item.titulo,
+    descricao: descParts.join(' • '),
+    tipo: 'TRANSFORMACAO_DIGITAL',
+    status: mapArtiaStatus(item.statusArtia),
+    ambiente: null,
+    linkArtia: item.linkArtia,
+    linkGlpi: item.linkGlpi,
+    linkCommit: null,
+    syncArtiaAtualizado: true,
+    syncGlpiAtualizado: Boolean(item.linkGlpi),
+    artiaSyncStatus: 'SINCRONIZADO',
+    artiaLastSyncAt: atualizadoEm,
+    artiaSyncError: null,
+    responsavelId: resp.id,
+    ultimaAtualizacaoPorId: resp.id,
+    ultimaAtualizacaoEm: atualizadoEm,
+    criadoEm: atualizadoEm,
+    atualizadoEm,
+    responsavel: resp,
+    ultimaAtualizacaoPor: resp,
+  };
+}
+
 export function App() {
   const { theme, toggleTheme } = useTheme();
 
@@ -73,9 +134,14 @@ export function App() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authView, setAuthView] = useState<'login' | 'register'>('login');
 
-  const [aba, setAba] = useState<'atividades' | 'logs'>('atividades');
+  const [aba, setAba] = useState<'atividades' | 'sprints' | 'logs'>('atividades');
   const [atividades, setAtividades] = useState<Atividade[]>([]);
   const [equipe, setEquipe] = useState<Usuario[]>([]);
+  const [artiaEquipe, setArtiaEquipe] = useState<ArtiaTeamMember[]>([]);
+  const [artiaAtividades, setArtiaAtividades] = useState<Atividade[]>([]);
+  const [artiaMembrosPorAtividade, setArtiaMembrosPorAtividade] = useState<
+    Record<string, string[]>
+  >({});
   const [loadingLista, setLoadingLista] = useState(false);
 
   // Filtros manuais
@@ -109,11 +175,19 @@ export function App() {
   const isTvUser = usuario?.perfil === 'TV';
   const canViewAll = Boolean(isTechLead || isTvUser);
 
-  // Lista de colaboradores usada na rotação de 30s
+  // Lista de funcionários usada na rotação de 30s (prioriza equipe configurada do Artia quando presente)
   const colaboradoresRotacao = useMemo(() => {
+    if (artiaEquipe.length > 0) {
+      return artiaEquipe.map<Usuario>((m) => ({
+        id: `artia-user:${m.nome}`,
+        nome: m.nome,
+        perfil: m.perfil,
+        fotoPerfilUrl: null,
+      }));
+    }
     const colabs = equipe.filter((m) => m.perfil === 'COLABORADOR');
     return colabs.length > 0 ? colabs : equipe.filter((m) => m.perfil !== 'TV');
-  }, [equipe]);
+  }, [artiaEquipe, equipe]);
 
   const totalTvStages = 1 + colaboradoresRotacao.length;
   const effectiveTvStageIndex =
@@ -174,7 +248,10 @@ export function App() {
               tipo: filtroTipo,
               status: filtroStatus,
               ambiente: filtroAmbiente,
-              responsavelId: isTechLead ? filtroResponsavel : '',
+              responsavelId:
+                isTechLead && !filtroResponsavel.startsWith('artia-user:')
+                  ? filtroResponsavel
+                  : '',
               pendencia: isTechLead ? filtroPendencia : '',
             };
 
@@ -214,11 +291,48 @@ export function App() {
     }
   }, [usuario, canViewAll]);
 
+  const carregarArtia = useCallback(async () => {
+    if (!usuario) return;
+    try {
+      if (canViewAll) {
+        const res = await api.listarEquipeArtia(false);
+        setArtiaEquipe(res.membros);
+        const mapaMembros: Record<string, string[]> = {};
+        for (const m of res.membros) {
+          const memberId = `artia-user:${m.nome}`;
+          for (const a of m.atividades) {
+            const key = `artia:${a.artiaActivityId}`;
+            (mapaMembros[key] ??= []).push(memberId);
+          }
+        }
+        setArtiaMembrosPorAtividade(mapaMembros);
+        setArtiaAtividades(
+          res.atividadesGerais.map((a) =>
+            artiaItemParaAtividade(a, 'Equipe', 'COLABORADOR', res.atualizadoEm)
+          )
+        );
+      } else {
+        const res = await api.listarPendentesArtia();
+        const agora = new Date().toISOString();
+        setArtiaEquipe([]);
+        setArtiaMembrosPorAtividade({});
+        setArtiaAtividades(
+          res.atividades.map((a) =>
+            artiaItemParaAtividade(a, usuario.nome, usuario.perfil, agora)
+          )
+        );
+      }
+    } catch {
+      // Falha temporária no Artia não bloqueia o painel principal
+    }
+  }, [usuario, canViewAll]);
+
   useEffect(() => {
     if (!usuario) return;
     carregarAtividades(false);
     carregarEquipe();
-  }, [usuario, carregarAtividades, carregarEquipe]);
+    carregarArtia();
+  }, [usuario, carregarAtividades, carregarEquipe, carregarArtia]);
 
   // Polling contínuo em segundo plano no Modo TV (sem exigir F5)
   useEffect(() => {
@@ -226,10 +340,11 @@ export function App() {
     const intervalId = window.setInterval(() => {
       carregarAtividades(true);
       carregarEquipe();
+      carregarArtia();
     }, TV_POLL_INTERVAL_MS);
 
     return () => window.clearInterval(intervalId);
-  }, [usuario, isTvUser, tvMode, carregarAtividades, carregarEquipe]);
+  }, [usuario, isTvUser, tvMode, carregarAtividades, carregarEquipe, carregarArtia]);
 
   // Temporizador do carrossel automático (5 min geral + 30s por colaborador)
   useEffect(() => {
@@ -266,6 +381,9 @@ export function App() {
     setUsuario(null);
     setAtividades([]);
     setEquipe([]);
+    setArtiaEquipe([]);
+    setArtiaAtividades([]);
+    setArtiaMembrosPorAtividade({});
     setTvMode(false);
     setTvAutoPlay(false);
     setAba('atividades');
@@ -394,10 +512,61 @@ export function App() {
     fotoPerfilUrl: fotoPorUsuario.get(u.id) ?? null,
   });
 
+  // Mescla atividades do Neon com as pendentes do Artia (somente leitura, sem duplicar por ID Artia)
+  const idsArtiaNoBanco = new Set(
+    atividades
+      .map((a) => extrairArtiaIdDeLink(a.linkArtia))
+      .filter((id): id is string => Boolean(id))
+  );
+  const artiaFiltradas = artiaAtividades.filter((a) => {
+    const artiaId = a.id.replace(/^artia:/, '');
+    if (idsArtiaNoBanco.has(artiaId)) return false;
+    if (isCarouselDriving) return true;
+    if (busca.trim()) {
+      const q = busca.trim().toLowerCase();
+      if (
+        !a.titulo.toLowerCase().includes(q) &&
+        !(a.descricao ?? '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+    }
+    if (filtroTipo && a.tipo !== filtroTipo) return false;
+    if (filtroStatus && a.status !== filtroStatus) return false;
+    if (filtroAmbiente && a.ambiente !== filtroAmbiente) return false;
+    if (isTechLead && filtroResponsavel) {
+      const membrosDaAtividade = artiaMembrosPorAtividade[a.id] ?? [];
+      if (
+        a.responsavelId !== filtroResponsavel &&
+        !membrosDaAtividade.includes(filtroResponsavel)
+      ) {
+        return false;
+      }
+    }
+    if (isTechLead && filtroPendencia) {
+      if (filtroPendencia === 'em_validacao' && a.status !== 'PROCESSO_VALIDACAO') return false;
+      if (filtroPendencia === 'sem_commit') return false;
+      if (filtroPendencia === 'sync_artia_erro') return false;
+      if (filtroPendencia === 'sync_dupla_pendente') return false;
+    }
+    return true;
+  });
+
+  const atividadesBancoFiltradas =
+    isTechLead && !isCarouselDriving && filtroResponsavel.startsWith('artia-user:')
+      ? []
+      : atividades;
+
+  const todasAtividades = [...atividadesBancoFiltradas, ...artiaFiltradas];
+
   const atividadesExibidas = (
     isCarouselDriving && activeTvColab
-      ? atividades.filter((a) => a.responsavelId === activeTvColab.id)
-      : atividades
+      ? todasAtividades.filter((a) =>
+          a.id.startsWith('artia:')
+            ? (artiaMembrosPorAtividade[a.id] ?? []).includes(activeTvColab.id)
+            : a.responsavelId === activeTvColab.id
+        )
+      : todasAtividades
   ).map((a) => ({
     ...a,
     responsavel: comFoto(a.responsavel),
@@ -462,18 +631,18 @@ export function App() {
   return (
     <div
       className={`${
-        tvLarge ? 'h-screen overflow-hidden' : 'min-h-screen'
+        tvLarge ? 'h-screen overflow-hidden' : 'min-h-screen overflow-x-hidden'
       } bg-background dark:bg-[#141218] text-on-background dark:text-[#e6e0e9] flex flex-col transition-colors`}
     >
       {/* TopNavBar (Design System Stitch FlowSync) */}
       <header className="bg-surface dark:bg-[#1d1b20] border-b border-outline-variant/30 dark:border-[#494551]/60 sticky top-0 z-30 shrink-0 shadow-xs transition-colors">
         <div
           className={`${containerWidthClass} ${
-            tvLarge ? 'h-18' : 'h-16'
-          } flex items-center justify-between gap-4`}
+            tvLarge ? 'min-h-18 py-2' : 'min-h-16 py-2'
+          } flex flex-wrap items-center justify-between gap-2 sm:gap-3`}
         >
           {/* Marca + Navegação de Ambiente / Seções */}
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-3 xl:gap-5 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -553,16 +722,16 @@ export function App() {
           </div>
 
           {/* Ações à Direita */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 min-w-0">
             {!panelReadOnly && aba === 'atividades' && (
-              <div className="relative hidden lg:block">
+              <div className="relative hidden 2xl:block">
                 <Search className="h-4 w-4 text-outline absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={busca}
                   onChange={(e) => setBusca(e.target.value)}
                   placeholder="Buscar atividades..."
-                  className="bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] placeholder:text-outline pl-9 pr-3 py-1.5 rounded-lg text-xs xl:text-sm border-none focus:outline-none focus:ring-2 focus:ring-primary dark:focus:ring-inverse-primary w-44 xl:w-56"
+                  className="bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] placeholder:text-outline pl-9 pr-3 py-1.5 rounded-lg text-xs xl:text-sm border-none focus:outline-none focus:ring-2 focus:ring-primary dark:focus:ring-inverse-primary w-44"
                 />
               </div>
             )}
@@ -571,10 +740,10 @@ export function App() {
               <button
                 onClick={() => setModalImportArtiaAberto(true)}
                 title="Importar atividades pendentes do Artia"
-                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-surface-container dark:bg-[#2b2930] hover:bg-surface-container-high dark:hover:bg-[#322f35] text-on-surface dark:text-[#e6e0e9] px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-surface-container dark:bg-[#2b2930] hover:bg-surface-container-high dark:hover:bg-[#322f35] text-on-surface dark:text-[#e6e0e9] px-2.5 xl:px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer"
               >
                 <Download className="h-4 w-4 shrink-0 text-primary dark:text-inverse-primary" />
-                <span className="hidden md:inline">Importar Artia</span>
+                <span className="hidden xl:inline">Importar Artia</span>
               </button>
             )}
 
@@ -585,10 +754,10 @@ export function App() {
                   setModalHorasAberto(true);
                 }}
                 title="Apontar horas no Artia"
-                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-surface-container dark:bg-[#2b2930] hover:bg-surface-container-high dark:hover:bg-[#322f35] text-on-surface dark:text-[#e6e0e9] px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-surface-container dark:bg-[#2b2930] hover:bg-surface-container-high dark:hover:bg-[#322f35] text-on-surface dark:text-[#e6e0e9] px-2.5 xl:px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer"
               >
                 <Clock className="h-4 w-4 shrink-0 text-primary dark:text-inverse-primary" />
-                <span className="hidden md:inline">Apontar Horas</span>
+                <span className="hidden xl:inline">Apontar Horas</span>
               </button>
             )}
 
@@ -598,10 +767,28 @@ export function App() {
                   setAtividadeEditando(null);
                   setModalAberto(true);
                 }}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-primary hover:opacity-90 dark:bg-primary-container dark:hover:bg-primary text-on-primary px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold shadow-xs transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-primary hover:opacity-90 dark:bg-primary-container dark:hover:bg-primary text-on-primary px-3 py-2 rounded-lg text-xs font-semibold shadow-xs transition cursor-pointer"
               >
                 <Plus className="h-4 w-4 shrink-0" />
                 <span className="hidden sm:inline">Nova Atividade</span>
+              </button>
+            )}
+
+            {isTechLead && !tvMode && (
+              <button
+                onClick={() => {
+                  if (tvAutoPlay) setTvAutoPlay(false);
+                  setAba(aba === 'sprints' ? 'atividades' : 'sprints');
+                }}
+                title="Horas por Cliente / Sprint"
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-2.5 xl:px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  aba === 'sprints'
+                    ? 'bg-secondary-container dark:bg-primary/35 text-on-secondary-container dark:text-inverse-primary font-bold'
+                    : 'bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] hover:bg-surface-container-high dark:hover:bg-[#322f35]'
+                }`}
+              >
+                <Clock className="h-4 w-4 shrink-0" />
+                <span className="hidden xl:inline">Sprints / Horas</span>
               </button>
             )}
 
@@ -611,14 +798,15 @@ export function App() {
                   if (tvAutoPlay) setTvAutoPlay(false);
                   setAba(aba === 'logs' ? 'atividades' : 'logs');
                 }}
-                className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-2 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer ${
+                title="Auditoria"
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-2.5 xl:px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
                   aba === 'logs'
                     ? 'bg-secondary-container dark:bg-primary/35 text-on-secondary-container dark:text-inverse-primary font-bold'
                     : 'bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] hover:bg-surface-container-high dark:hover:bg-[#322f35]'
                 }`}
               >
                 <History className="h-4 w-4 shrink-0" />
-                <span className="hidden md:inline">Auditoria</span>
+                <span className="hidden xl:inline">Auditoria</span>
               </button>
             )}
 
@@ -706,7 +894,7 @@ export function App() {
                 {tvAutoPlay
                   ? effectiveTvStageIndex === 0
                     ? 'Visão Geral — Equipe'
-                    : `Colaborador: ${activeTvColab?.nome ?? '—'}`
+                    : `${activeTvColab?.perfil === 'TECH_LEAD' ? 'Tech Lead' : 'Colaborador'}: ${activeTvColab?.nome ?? '—'}`
                   : 'Navegação livre'}
               </h2>
 
@@ -934,9 +1122,14 @@ export function App() {
                       <select
                         value={filtroResponsavel}
                         onChange={(e) => setFiltroResponsavel(e.target.value)}
-                        className="bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] text-xs font-medium rounded-lg px-3 py-2 border-none focus:outline-none focus:ring-2 focus:ring-primary/30"
+                        className="bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] text-xs font-medium rounded-lg px-3 py-2 border-none focus:outline-none focus:ring-2 focus:ring-primary/30 max-w-full sm:max-w-[240px]"
                       >
                         <option value="">Todos os Responsáveis</option>
+                        {artiaEquipe.map((m) => (
+                          <option key={`artia-${m.nome}`} value={`artia-user:${m.nome}`}>
+                            {m.nome} ({m.perfil === 'TECH_LEAD' ? 'Tech Lead' : 'Colaborador'})
+                          </option>
+                        ))}
                         {equipe.map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.nome}
@@ -1079,7 +1272,7 @@ export function App() {
                             key={atividade.id}
                             atividade={atividade}
                             perfil={usuario.perfil}
-                            readOnly={panelReadOnly}
+                            readOnly={panelReadOnly || atividade.id.startsWith('artia:')}
                             tvLarge={tvLarge}
                             syncingId={syncingId}
                             onEdit={(a) => {
@@ -1112,6 +1305,8 @@ export function App() {
               )}
             </div>
           </>
+        ) : aba === 'sprints' ? (
+          isTechLead && <SprintHorasPanel />
         ) : (
           isTechLead && (
             <AuditLogsPanel

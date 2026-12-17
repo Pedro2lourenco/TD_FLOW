@@ -30,6 +30,8 @@ export interface ArtiaPendingActivity {
   prazoEstimado: string | null;
   responsavelArtia: string | null;
   ehResponsavel: boolean;
+  glpiTicketId: string | null;
+  linkGlpi: string | null;
   linkArtia: string;
 }
 
@@ -37,6 +39,58 @@ export interface ArtiaPendingListResult {
   artiaUserNome: string | null;
   accountId: number;
   atividades: ArtiaPendingActivity[];
+}
+
+export interface ArtiaTeamMember {
+  nome: string;
+  perfil: 'COLABORADOR' | 'TECH_LEAD';
+  artiaUserNome: string | null;
+  atividades: ArtiaPendingActivity[];
+}
+
+export interface ArtiaTeamListResult {
+  accountId: number;
+  atualizadoEm: string;
+  membros: ArtiaTeamMember[];
+  atividadesGerais: ArtiaPendingActivity[];
+}
+
+export interface ArtiaSprintActivitySummary {
+  artiaActivityId: string;
+  titulo: string;
+  statusArtia: string;
+  concluida: boolean;
+  responsavelArtia: string | null;
+  horasEstimadas: number;
+  horasRealizadas: number;
+  linkArtia: string;
+  linkGlpi: string | null;
+}
+
+export interface ArtiaClientSprintSummary {
+  cliente: string;
+  folderId: number;
+  sprintNome: string;
+  caminho: string;
+  totalAtividades: number;
+  atividadesConcluidas: number;
+  atividadesPendentes: number;
+  horasEstimadas: number;
+  horasRealizadas: number;
+  horasContratadas: number | null;
+  horasDisponiveis: number | null;
+  atividades: ArtiaSprintActivitySummary[];
+}
+
+export interface ArtiaSprintHoursResult {
+  accountId: number;
+  mesAno: string;
+  atualizadoEm: string;
+  totalClientes: number;
+  totalAtividades: number;
+  totalHorasRealizadas: number;
+  totalHorasEstimadas: number;
+  clientes: ArtiaClientSprintSummary[];
 }
 
 interface CachedArtiaToken {
@@ -47,8 +101,19 @@ interface CachedArtiaToken {
 
 let cachedToken: CachedArtiaToken | null = null;
 let inFlightTokenPromise: Promise<CachedArtiaToken> | null = null;
+let cachedTeamResult: { data: ArtiaTeamListResult; expiresAtMs: number } | null = null;
+let inFlightTeamPromise: Promise<ArtiaTeamListResult> | null = null;
+const inFlightSprintPromises = new Map<string, Promise<ArtiaSprintHoursResult>>();
+const cachedSprintResults = new Map<
+  string,
+  { data: ArtiaSprintHoursResult; expiresAtMs: number }
+>();
+
+export const ARTIA_READ_ONLY_MSG =
+  'Integração Artia está em modo somente leitura (ARTIA_READ_ONLY=true): nada foi enviado ao Artia.';
 
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000; // Renova 5 minutos antes de expirar
+const TEAM_CACHE_TTL_MS = 60 * 1000;
 const MAX_ARTIA_PAGES = 30;
 
 function hasClientCredentials(): boolean {
@@ -64,12 +129,20 @@ export function getArtiaConfigStatus() {
     url: env.ARTIA_API_URL,
     organizationIdConfigurado: Boolean(env.ARTIA_ORGANIZATION_ID),
     accountIdConfigurado: Boolean(env.ARTIA_ACCOUNT_ID),
+    readOnly: env.ARTIA_READ_ONLY,
   };
 }
 
 export function extrairIdAtividadeArtia(linkArtia: string): string | null {
   const match = linkArtia.match(/(\d+)(?:\/?$|\?)/);
   return match ? match[1] : null;
+}
+
+// Extrai o número do chamado GLPI entre parênteses no título do Artia (ex.: "... (9156)" -> "9156")
+export function extrairGlpiTicketId(titulo: string): string | null {
+  const matches = titulo.match(/\((\d{3,8})\)/g);
+  if (!matches || matches.length === 0) return null;
+  return matches[matches.length - 1].slice(1, -1);
 }
 
 export function buildArtiaActivityUrl(
@@ -223,6 +296,10 @@ async function callArtiaGraphQL<T = Record<string, unknown>>(
   variables: Record<string, unknown> = {},
   isRetry = false
 ): Promise<T> {
+  if (env.ARTIA_READ_ONLY && /^\s*mutation\b/i.test(query)) {
+    throw new Error(ARTIA_READ_ONLY_MSG);
+  }
+
   const { token, organizationId } = await getValidArtiaAuth(isRetry);
 
   const controller = new AbortController();
@@ -332,7 +409,7 @@ export async function listarAtividadesPendentesArtia(alvo: {
   const emailNorm = alvo.email ? alvo.email.trim().toLowerCase() : '';
   const nomeNorm = normalizeText(alvo.nome);
 
-  // Prioriza correspondência exata por e-mail; depois nome exato ou prefixo (ex.: "Samuel Alexandre" -> "Samuel Alexandre de Sousa Barbosa")
+  // Prioriza correspondência exata por e-mail; depois nome exato ou prefixo (ex.: "Fulano Silva" -> "Fulano Silva de Souza")
   let matchedUser =
     (emailNorm
       ? orgUsers.find((u) => (u.email ?? '').trim().toLowerCase() === emailNorm)
@@ -459,6 +536,13 @@ export async function listarAtividadesPendentesArtia(alvo: {
       responsavelNome !== null &&
       normalizeText(responsavelNome) === normalizeText(matchedUser!.name);
 
+    const glpiTicketId = extrairGlpiTicketId(a.title || '');
+    const glpiWebBase = env.GLPI_WEB_URL.trim().replace(/\/+$/, '');
+    const linkGlpi =
+      glpiTicketId && glpiWebBase
+        ? `${glpiWebBase}/front/ticket.form.php?id=${glpiTicketId}`
+        : null;
+
     return {
       artiaActivityId: String(a.id),
       accountId,
@@ -474,6 +558,8 @@ export async function listarAtividadesPendentesArtia(alvo: {
       prazoEstimado: a.estimatedEnd || null,
       responsavelArtia: responsavelNome,
       ehResponsavel,
+      glpiTicketId,
+      linkGlpi,
       linkArtia: buildArtiaActivityUrl(accountId, a.id, folderId),
     };
   });
@@ -483,6 +569,353 @@ export async function listarAtividadesPendentesArtia(alvo: {
     accountId,
     atividades,
   };
+}
+
+export function parseArtiaTeamMembers(
+  raw = env.ARTIA_TEAM_MEMBERS
+): Array<{ nome: string; perfil: 'COLABORADOR' | 'TECH_LEAD' }> {
+  return raw
+    .split('|')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const [nomeRaw, perfilRaw] = entry.split(':');
+      const nome = (nomeRaw ?? '').trim();
+      const perfil =
+        (perfilRaw ?? '').trim().toUpperCase() === 'TECH_LEAD'
+          ? ('TECH_LEAD' as const)
+          : ('COLABORADOR' as const);
+      return { nome, perfil };
+    })
+    .filter((m) => m.nome.length > 0);
+}
+
+/**
+ * Consulta somente leitura das atividades pendentes de toda a equipe configurada em
+ * ARTIA_TEAM_MEMBERS, com cache de 60s em memória e deduplicação na visão geral.
+ */
+export async function listarAtividadesEquipeArtia(
+  forceRefresh = false
+): Promise<ArtiaTeamListResult> {
+  const now = Date.now();
+  if (!forceRefresh && cachedTeamResult && cachedTeamResult.expiresAtMs > now) {
+    return cachedTeamResult.data;
+  }
+
+  // Mesmo com refresh, reaproveita uma varredura em andamento (ela já traz dados novos)
+  if (inFlightTeamPromise) {
+    return inFlightTeamPromise;
+  }
+
+  const runner = (async (): Promise<ArtiaTeamListResult> => {
+    const accountId = getConfiguredAccountIdInt();
+    const configured = parseArtiaTeamMembers();
+
+    const membros: ArtiaTeamMember[] = await Promise.all(
+      configured.map(async (m) => {
+        const res = await listarAtividadesPendentesArtia({ nome: m.nome });
+        return {
+          nome: m.nome,
+          perfil: m.perfil,
+          artiaUserNome: res.artiaUserNome,
+          atividades: res.atividades,
+        };
+      })
+    );
+
+    // Visão Geral — Equipe: remove duplicatas quando 2+ membros participam da mesma atividade
+    const uniqueMap = new Map<string, ArtiaPendingActivity>();
+    for (const membro of membros) {
+      for (const act of membro.atividades) {
+        const existing = uniqueMap.get(act.artiaActivityId);
+        if (!existing || (!existing.ehResponsavel && act.ehResponsavel)) {
+          uniqueMap.set(act.artiaActivityId, act);
+        }
+      }
+    }
+
+    const data: ArtiaTeamListResult = {
+      accountId,
+      atualizadoEm: new Date().toISOString(),
+      membros,
+      atividadesGerais: Array.from(uniqueMap.values()),
+    };
+
+    cachedTeamResult = { data, expiresAtMs: Date.now() + TEAM_CACHE_TTL_MS };
+    return data;
+  })();
+
+  inFlightTeamPromise = runner.finally(() => {
+    inFlightTeamPromise = null;
+  });
+
+  return inFlightTeamPromise;
+}
+
+// Extrai o nome do cliente do path Artia: "Projetos - Conta > Cliente Exemplo > Sprints > Sprint 12/2026"
+export function extrairClienteDePathSprint(folderPath: string): string | null {
+  const parts = folderPath
+    .split('>')
+    .map((p) => p.trim().replace(/\s+/g, ' '))
+    .filter(Boolean);
+  const sprintsIdx = parts.findIndex((p) => /^sprints?$/i.test(p));
+  if (sprintsIdx <= 0) return null;
+  return parts[sprintsIdx - 1];
+}
+
+function stripGenericHospitalPrefix(normalized: string): string {
+  return normalized.replace(/^hospital\s+/, '').trim();
+}
+
+export function buscarCotaMensalCliente(
+  clienteArtia: string,
+  cotas: Map<string, number>
+): number | null {
+  const alvo = normalizeText(clienteArtia);
+  const alvoSemHosp = stripGenericHospitalPrefix(alvo);
+  const exact = cotas.get(alvo);
+  if (exact !== undefined) return exact;
+
+  // Compara por palavra inteira ("ana" não casa com "mariana") e, entre as que casam,
+  // fica com a cota de nome mais longo: "sao lucas norte" vence "sao lucas".
+  const contem = (texto: string, trecho: string) => ` ${texto} `.includes(` ${trecho} `);
+  let melhor: { chave: string; horas: number } | null = null;
+  for (const [chave, horas] of cotas.entries()) {
+    const chaveSemHosp = stripGenericHospitalPrefix(chave);
+    const casa =
+      contem(alvo, chave) ||
+      contem(chave, alvo) ||
+      (chaveSemHosp.length >= 4 && contem(alvo, chaveSemHosp)) ||
+      (alvoSemHosp.length >= 4 && contem(chave, alvoSemHosp));
+    if (casa && (!melhor || chave.length > melhor.chave.length)) {
+      melhor = { chave, horas };
+    }
+  }
+  return melhor ? melhor.horas : null;
+}
+
+function parseClientMonthlyHours(raw = env.ARTIA_CLIENT_MONTHLY_HOURS): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const entry of raw.split('|')) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.lastIndexOf(':');
+    if (idx <= 0) continue;
+    const nome = normalizeText(trimmed.slice(0, idx));
+    const horas = Number(trimmed.slice(idx + 1).trim());
+    if (nome && Number.isFinite(horas) && horas >= 0) {
+      map.set(nome, horas);
+    }
+  }
+  return map;
+}
+
+interface ArtiaFolderNode {
+  id: string;
+  name: string;
+  path?: string | null;
+}
+
+/**
+ * Contabiliza as horas apontadas e estimadas das atividades em todas as pastas
+ * "<Cliente> > Sprints > *<MM/AAAA>*" dentro de ARTIA_ACCOUNT_ID (somente leitura).
+ */
+export async function listarHorasSprintsArtia(
+  mesAno: string,
+  forceRefresh = false
+): Promise<ArtiaSprintHoursResult> {
+  const now = Date.now();
+  const cached = cachedSprintResults.get(mesAno);
+  if (!forceRefresh && cached && cached.expiresAtMs > now) {
+    return cached.data;
+  }
+
+  // Dois pedidos ao mesmo tempo para o mesmo mês dividem uma única varredura no Artia
+  const emAndamento = inFlightSprintPromises.get(mesAno);
+  if (emAndamento) return emAndamento;
+
+  const varredura = varrerHorasSprintsArtia(mesAno).finally(() => {
+    inFlightSprintPromises.delete(mesAno);
+  });
+  inFlightSprintPromises.set(mesAno, varredura);
+  return varredura;
+}
+
+async function varrerHorasSprintsArtia(mesAno: string): Promise<ArtiaSprintHoursResult> {
+  const accountId = getConfiguredAccountIdInt();
+  const cotasPorCliente = parseClientMonthlyHours();
+  const glpiWebBase = env.GLPI_WEB_URL.trim().replace(/\/+$/, '');
+
+  const queryFolders = `
+    query ListSprintFolders($accountId: Int!, $page: Int!, $name: String!) {
+      listingFoldersV2(accountId: $accountId, page: $page, filter: { name: $name }) {
+        totalPages
+        folders {
+          id
+          name
+          path
+        }
+      }
+    }
+  `;
+
+  const firstFolders = await callArtiaGraphQL<{
+    listingFoldersV2?: { totalPages?: number; folders?: ArtiaFolderNode[] };
+  }>(queryFolders, { accountId, page: 1, name: mesAno });
+
+  const totalFolderPages = Math.min(
+    firstFolders.listingFoldersV2?.totalPages ?? 1,
+    10
+  );
+  const allFolders: ArtiaFolderNode[] = [
+    ...(firstFolders.listingFoldersV2?.folders ?? []),
+  ];
+
+  for (let page = 2; page <= totalFolderPages; page += 1) {
+    const res = await callArtiaGraphQL<{
+      listingFoldersV2?: { folders?: ArtiaFolderNode[] };
+    }>(queryFolders, { accountId, page, name: mesAno });
+    allFolders.push(...(res.listingFoldersV2?.folders ?? []));
+  }
+
+  const sprintFolders = allFolders
+    .map((f) => ({
+      folderId: Number.parseInt(f.id, 10),
+      sprintNome: (f.name || '').trim(),
+      caminho: (f.path || '').trim().replace(/\s+/g, ' '),
+      cliente: extrairClienteDePathSprint(f.path || ''),
+    }))
+    .filter(
+      (f): f is { folderId: number; sprintNome: string; caminho: string; cliente: string } =>
+        Number.isInteger(f.folderId) && f.folderId > 0 && Boolean(f.cliente)
+    );
+
+  const queryFolderActivities = `
+    query ListSprintActivities($accountId: Int!, $folderId: Int!, $page: Int!) {
+      listingActivitiesV2(accountId: $accountId, folderId: $folderId, page: $page) {
+        totalPages
+        activities {
+          id
+          title
+          estimatedEffort
+          actualEffort
+          customStatus {
+            statusName
+          }
+          responsible {
+            name
+          }
+        }
+      }
+    }
+  `;
+
+  const clientes: ArtiaClientSprintSummary[] = await Promise.all(
+    sprintFolders.map(async (sf) => {
+      const firstActs = await callArtiaGraphQL<{
+        listingActivitiesV2?: { totalPages?: number; activities?: ArtiaActivityV2Node[] };
+      }>(queryFolderActivities, {
+        accountId,
+        folderId: sf.folderId,
+        page: 1,
+      });
+
+      const totalActPages = Math.min(
+        firstActs.listingActivitiesV2?.totalPages ?? 1,
+        MAX_ARTIA_PAGES
+      );
+      const rawActs: ArtiaActivityV2Node[] = [
+        ...(firstActs.listingActivitiesV2?.activities ?? []),
+      ];
+
+      for (let page = 2; page <= totalActPages; page += 1) {
+        const res = await callArtiaGraphQL<{
+          listingActivitiesV2?: { activities?: ArtiaActivityV2Node[] };
+        }>(queryFolderActivities, {
+          accountId,
+          folderId: sf.folderId,
+          page,
+        });
+        rawActs.push(...(res.listingActivitiesV2?.activities ?? []));
+      }
+
+      let horasRealizadas = 0;
+      let horasEstimadas = 0;
+      let atividadesConcluidas = 0;
+
+      const atividades: ArtiaSprintActivitySummary[] = rawActs.map((a) => {
+        const est = typeof a.estimatedEffort === 'number' ? a.estimatedEffort : 0;
+        const real = typeof a.actualEffort === 'number' ? a.actualEffort : 0;
+        const statusArtia = a.customStatus?.statusName?.trim() || 'Sem status';
+        const concluida = /conclu/i.test(statusArtia);
+
+        horasEstimadas += est;
+        horasRealizadas += real;
+        if (concluida) atividadesConcluidas += 1;
+
+        const glpiId = extrairGlpiTicketId(a.title || '');
+        const linkGlpi =
+          glpiId && glpiWebBase
+            ? `${glpiWebBase}/front/ticket.form.php?id=${glpiId}`
+            : null;
+
+        return {
+          artiaActivityId: String(a.id),
+          titulo: (a.title || '').trim(),
+          statusArtia,
+          concluida,
+          responsavelArtia: a.responsible?.name?.trim() || null,
+          horasEstimadas: Number(est.toFixed(2)),
+          horasRealizadas: Number(real.toFixed(2)),
+          linkArtia: buildArtiaActivityUrl(accountId, a.id, sf.folderId),
+          linkGlpi,
+        };
+      });
+
+      const horasRealRounded = Number(horasRealizadas.toFixed(2));
+      const horasEstRounded = Number(horasEstimadas.toFixed(2));
+      const horasContratadas = buscarCotaMensalCliente(sf.cliente, cotasPorCliente);
+      const horasDisponiveis =
+        horasContratadas !== null
+          ? Number((horasContratadas - horasRealRounded).toFixed(2))
+          : null;
+
+      return {
+        cliente: sf.cliente,
+        folderId: sf.folderId,
+        sprintNome: sf.sprintNome,
+        caminho: sf.caminho,
+        totalAtividades: atividades.length,
+        atividadesConcluidas,
+        atividadesPendentes: atividades.length - atividadesConcluidas,
+        horasEstimadas: horasEstRounded,
+        horasRealizadas: horasRealRounded,
+        horasContratadas,
+        horasDisponiveis,
+        atividades,
+      };
+    })
+  );
+
+  clientes.sort((a, b) => b.horasRealizadas - a.horasRealizadas || a.cliente.localeCompare(b.cliente));
+
+  const data: ArtiaSprintHoursResult = {
+    accountId,
+    mesAno,
+    atualizadoEm: new Date().toISOString(),
+    totalClientes: clientes.length,
+    totalAtividades: clientes.reduce((acc, c) => acc + c.totalAtividades, 0),
+    totalHorasRealizadas: Number(
+      clientes.reduce((acc, c) => acc + c.horasRealizadas, 0).toFixed(2)
+    ),
+    totalHorasEstimadas: Number(
+      clientes.reduce((acc, c) => acc + c.horasEstimadas, 0).toFixed(2)
+    ),
+    clientes,
+  };
+
+  cachedSprintResults.set(mesAno, { data, expiresAtMs: Date.now() + TEAM_CACHE_TTL_MS });
+  return data;
 }
 
 /**
@@ -539,13 +972,30 @@ export async function sincronizarComArtia(
     };
   }
 
+  // Somente leitura: nada é enviado. Grava isso no banco (senão a atividade fica "pendente"
+  // para sempre) e não responde sucesso, para a tela não dizer "sincronizada".
+  if (env.ARTIA_READ_ONLY) {
+    await prisma.atividade.update({
+      where: { id: atividade.id },
+      data: {
+        artiaSyncStatus: StatusSyncArtia.NAO_APLICAVEL,
+        artiaSyncError: ARTIA_READ_ONLY_MSG,
+      },
+    });
+    return {
+      sucesso: false,
+      status: StatusSyncArtia.NAO_APLICAVEL,
+      erro: ARTIA_READ_ONLY_MSG,
+      sincronizadoEm: agora,
+    };
+  }
+
   const artiaActivityId = extrairIdAtividadeArtia(atividade.linkArtia);
   const artiaActivityIdInt = artiaActivityId
     ? Number.parseInt(artiaActivityId, 10)
     : Number.NaN;
-  const comentario = `[FlowSync] ${motivo}: "${atividade.titulo}" | Status: ${
-    STATUS_LABELS[atividade.status] ?? atividade.status
-  }${atividade.ambiente ? ` | Ambiente: ${atividade.ambiente}` : ''}`;
+  const comentario = `[FlowSync] ${motivo}: "${atividade.titulo}" | Status: ${STATUS_LABELS[atividade.status] ?? atividade.status
+    }${atividade.ambiente ? ` | Ambiente: ${atividade.ambiente}` : ''}`;
 
   try {
     const accountId = getConfiguredAccountIdInt();

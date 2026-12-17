@@ -10,6 +10,7 @@ import {
   AUTH_COOKIE_NAME,
   authenticate,
   requireRole,
+  revogarToken,
   signAuthToken,
 } from '../middleware/auth';
 import {
@@ -444,7 +445,9 @@ router.patch(
   })
 );
 
-router.post('/logout', (_req, res) => {
+router.post('/logout', (req, res) => {
+  const token = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
+  if (token) revogarToken(token);
   res.clearCookie(AUTH_COOKIE_NAME, {
     httpOnly: true,
     secure: env.NODE_ENV === 'production',

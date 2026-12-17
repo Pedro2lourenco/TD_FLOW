@@ -53,10 +53,19 @@ const envSchema = z.object({
   ARTIA_CLIENT_SECRET: z.string().optional().default(''),
   ARTIA_ORGANIZATION_ID: z.string().optional().default(''),
   ARTIA_ACCOUNT_ID: z.string().optional().default(''),
+  ARTIA_DEFAULT_USER: z.string().optional().default(''),
+  ARTIA_TEAM_MEMBERS: z.string().optional().default(''),
+  ARTIA_CLIENT_MONTHLY_HOURS: z.string().optional().default(''),
+  ARTIA_READ_ONLY: z
+    .string()
+    .optional()
+    .default('true')
+    .transform((v) => v !== 'false'),
   ARTIA_API_TOKEN: z.string().optional().default(''),
   ARTIA_SYNC_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
 
   // Integração real com GLPI (ambiente de teste/produção)
+  GLPI_WEB_URL: z.string().optional().default(''),
   GLPI_API_URL: z.string().optional().default(''),
   GLPI_APP_TOKEN: z.string().optional().default(''),
   GLPI_USER_TOKEN: z.string().optional().default(''),

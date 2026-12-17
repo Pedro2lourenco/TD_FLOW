@@ -90,8 +90,62 @@ export interface ArtiaPendingActivity {
   prazoEstimado: string | null;
   responsavelArtia: string | null;
   ehResponsavel: boolean;
+  glpiTicketId: string | null;
+  linkGlpi: string | null;
   linkArtia: string;
   jaImportada: boolean;
+}
+
+export interface ArtiaTeamMember {
+  nome: string;
+  perfil: 'COLABORADOR' | 'TECH_LEAD';
+  artiaUserNome: string | null;
+  atividades: ArtiaPendingActivity[];
+}
+
+export interface ArtiaTeamListResult {
+  accountId: number;
+  atualizadoEm: string;
+  membros: ArtiaTeamMember[];
+  atividadesGerais: ArtiaPendingActivity[];
+}
+
+export interface ArtiaSprintActivitySummary {
+  artiaActivityId: string;
+  titulo: string;
+  statusArtia: string;
+  concluida: boolean;
+  responsavelArtia: string | null;
+  horasEstimadas: number;
+  horasRealizadas: number;
+  linkArtia: string;
+  linkGlpi: string | null;
+}
+
+export interface ArtiaClientSprintSummary {
+  cliente: string;
+  folderId: number;
+  sprintNome: string;
+  caminho: string;
+  totalAtividades: number;
+  atividadesConcluidas: number;
+  atividadesPendentes: number;
+  horasEstimadas: number;
+  horasRealizadas: number;
+  horasContratadas: number | null;
+  horasDisponiveis: number | null;
+  atividades: ArtiaSprintActivitySummary[];
+}
+
+export interface ArtiaSprintHoursResult {
+  accountId: number;
+  mesAno: string;
+  atualizadoEm: string;
+  totalClientes: number;
+  totalAtividades: number;
+  totalHorasRealizadas: number;
+  totalHorasEstimadas: number;
+  clientes: ArtiaClientSprintSummary[];
 }
 
 export interface AtividadeLog {

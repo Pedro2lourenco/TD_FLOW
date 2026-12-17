@@ -34,10 +34,10 @@ export interface AtividadeCardProps {
 }
 
 export const ATIVIDADES_GRID_COLS =
-  'grid-cols-1 lg:grid-cols-[minmax(280px,2.3fr)_minmax(210px,1.5fr)_minmax(220px,1.5fr)_minmax(190px,1.25fr)]';
+  'grid-cols-1 lg:grid-cols-[minmax(0,2.3fr)_minmax(0,1.4fr)_minmax(0,1.4fr)_minmax(0,1.2fr)]';
 
 export const ATIVIDADES_GRID_COLS_TV =
-  'grid-cols-1 lg:grid-cols-[minmax(420px,2.8fr)_minmax(300px,1.6fr)_minmax(240px,1.2fr)]';
+  'grid-cols-1 lg:grid-cols-[minmax(0,2.8fr)_minmax(0,1.5fr)_minmax(0,1.1fr)]';
 
 export const STATUS_VISUAL: Record<
   StatusAtividade,

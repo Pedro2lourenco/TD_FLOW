@@ -1,6 +1,8 @@
 import {
   ApontamentoHoras,
   ArtiaPendingActivity,
+  ArtiaSprintHoursResult,
+  ArtiaTeamListResult,
   Atividade,
   AtividadeLog,
   Usuario,
@@ -162,6 +164,21 @@ export const api = {
       alvoUsuarioId: string;
       atividades: ArtiaPendingActivity[];
     }>(`/api/artia/pendentes${qs}`);
+  },
+
+  listarEquipeArtia: (forceRefresh = false) =>
+    request<ArtiaTeamListResult>(
+      `/api/artia/equipe${forceRefresh ? '?refresh=1' : ''}`
+    ),
+
+  listarHorasSprintsArtia: (mesAno?: string, forceRefresh = false) => {
+    const params = new URLSearchParams();
+    if (mesAno) params.set('mesAno', mesAno);
+    if (forceRefresh) params.set('refresh', '1');
+    const qs = params.toString();
+    return request<ArtiaSprintHoursResult>(
+      `/api/artia/sprints-horas${qs ? `?${qs}` : ''}`
+    );
   },
 
   importarAtividadeArtia: (payload: {

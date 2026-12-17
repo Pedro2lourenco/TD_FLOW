@@ -54,7 +54,9 @@ export const baseAtividadeSchema = z.object({
     .max(200, 'O título deve ter no máximo 200 caracteres'),
   descricao: z
     .union([z.string().trim().max(2000), z.null(), z.undefined()])
-    .transform((val) => (val && val.length > 0 ? val : null)),
+    .transform((val) => (val && val.length > 0 ? val : null))
+    // zod 4: sem .optional() a chave ausente vira obrigatória, mesmo aceitando undefined
+    .optional(),
   tipo: z.nativeEnum(TipoAtividade),
   status: z.nativeEnum(StatusAtividade).default(StatusAtividade.ANDAMENTO),
   ambiente: z.union([z.nativeEnum(Ambiente), z.null(), z.undefined()]).optional(),

@@ -13,11 +13,13 @@ import { prisma } from '../lib/prisma';
 import { asyncHandler, isValidUuid } from '../lib/asyncHandler';
 import { authenticate, requireRole } from '../middleware/auth';
 import { validateAndNormalizeAtividade } from '../validators/atividade.validator';
+import { env } from '../config/env';
 import {
   registrarLog,
   registrarLogsDeAtualizacao,
 } from '../services/audit.service';
 import {
+  ARTIA_READ_ONLY_MSG,
   apontarHorasNoArtia,
   sincronizarComArtia,
   verificarAcessoAtividadeArtia,
@@ -499,6 +501,7 @@ router.post(
     res.status(syncResult.sucesso ? 200 : 502).json({
       sucesso: syncResult.sucesso,
       erro: syncResult.erro,
+      error: syncResult.erro, // o front exibe o campo "error" das respostas de falha
       atividade: atualizada,
     });
   })
@@ -591,6 +594,11 @@ router.post(
       return;
     }
 
+    if (env.ARTIA_READ_ONLY) {
+      res.status(409).json({ error: ARTIA_READ_ONLY_MSG });
+      return;
+    }
+
     const criado = await prisma.apontamentoHoras.create({
       data: {
         atividadeId: atividade.id,
@@ -660,6 +668,11 @@ router.post(
       return;
     }
 
+    if (env.ARTIA_READ_ONLY) {
+      res.status(409).json({ error: ARTIA_READ_ONLY_MSG });
+      return;
+    }
+
     // Reserva atômica: de dois reenvios simultâneos só um passa, senão as horas entram em dobro no Artia.
     // Um PENDENTE parado há mais de 2 min (ex.: servidor caiu no meio do envio) pode ser reenviado.
     const agora = new Date();
@@ -701,6 +714,7 @@ router.post(
     res.status(syncResult.sucesso ? 200 : 502).json({
       sucessoArtia: syncResult.sucesso,
       erroArtia: syncResult.erro,
+      error: syncResult.erro,
       apontamento: atualizado,
     });
   })

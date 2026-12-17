@@ -26,6 +26,26 @@ interface JwtPayload {
 
 export const AUTH_COOKIE_NAME = 'flowsync_session';
 
+// Tokens encerrados no logout, até expirarem (token -> expiração em ms).
+// shortcut: em memória, some ao reiniciar a API e não é compartilhada entre instâncias; com mais de uma instância, mover para Redis ou para uma coluna no banco.
+const tokensRevogados = new Map<string, number>();
+
+export function revogarToken(token: string): void {
+  let exp: number | undefined;
+  try {
+    // Só tokens válidos entram: um token forjado não pode encher a memória
+    exp = (jwt.verify(token, env.JWT_SECRET) as { exp?: number }).exp;
+  } catch {
+    return;
+  }
+  if (!exp) return;
+  const agora = Date.now();
+  for (const [t, expiraEm] of tokensRevogados) {
+    if (expiraEm <= agora) tokensRevogados.delete(t);
+  }
+  tokensRevogados.set(token, exp * 1000);
+}
+
 export function signAuthToken(user: Pick<AuthUser, 'id' | 'perfil'>): string {
   return jwt.sign(
     { sub: user.id, perfil: user.perfil },
@@ -40,14 +60,8 @@ export async function authenticate(
   next: NextFunction
 ): Promise<void> {
   try {
-    const cookieToken = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
-    const authHeader = req.headers.authorization;
-    const bearerToken =
-      authHeader && authHeader.startsWith('Bearer ')
-        ? authHeader.slice(7).trim()
-        : undefined;
-
-    const token = cookieToken || bearerToken;
+    // Só o cookie HttpOnly: o front não usa Bearer, e aceitar o cabeçalho deixava um token copiado valer fora do navegador
+    const token = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
 
     if (!token) {
       res.status(401).json({ error: 'Não autenticado. Faça login para continuar.' });
@@ -55,6 +69,11 @@ export async function authenticate(
     }
 
     const decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
+
+    if (tokensRevogados.has(token)) {
+      res.status(401).json({ error: 'Sessão encerrada. Faça login novamente.' });
+      return;
+    }
 
     const usuario = await prisma.usuario.findUnique({
       where: { id: decoded.sub },

@@ -16,13 +16,23 @@ import { authenticate, requireRole } from '../middleware/auth';
 import {
   buildArtiaActivityUrl,
   extrairIdAtividadeArtia,
+  listarAtividadesEquipeArtia,
   listarAtividadesPendentesArtia,
+  listarHorasSprintsArtia,
   verificarAcessoAtividadeArtia,
 } from '../services/artia.service';
 import { registrarLog } from '../services/audit.service';
 import { validateAndNormalizeAtividade } from '../validators/atividade.validator';
 
 const router = Router();
+
+export function mesAnoAtualSaoPaulo(agora = new Date()): string {
+  return new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(agora);
+}
 
 const importarArtiaSchema = z.object({
   artiaActivityId: z
@@ -38,14 +48,14 @@ const importarArtiaSchema = z.object({
   responsavelId: z.string().uuid().optional(),
 });
 
-// Todas as rotas de integração/importação do Artia exigem autenticação e bloqueiam conta TV
+// Todas as rotas de integração do Artia exigem autenticação; escrita/importação continua bloqueada para TV
 router.use(authenticate);
-router.use(requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD));
 
 // GET /api/artia/pendentes
-// COLABORADOR só consulta suas próprias atividades no Artia; TECH_LEAD pode informar ?usuarioId=<uuid>
+// COLABORADOR só consulta suas próprias atividades no Artia; TECH_LEAD e TV (somente leitura) podem informar ?usuarioId=<uuid>
 router.get(
   '/pendentes',
+  requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD, Perfil.TV),
   asyncHandler(async (req, res) => {
     const user = req.user!;
     let alvoUsuario = {
@@ -54,7 +64,14 @@ router.get(
       email: user.email,
     };
 
-    if (user.perfil === Perfil.TECH_LEAD && typeof req.query.usuarioId === 'string' && req.query.usuarioId.trim()) {
+    const podeEscolherUsuario =
+      user.perfil === Perfil.TECH_LEAD || user.perfil === Perfil.TV;
+
+    if (
+      podeEscolherUsuario &&
+      typeof req.query.usuarioId === 'string' &&
+      req.query.usuarioId.trim()
+    ) {
       const requestedId = req.query.usuarioId.trim();
       if (!isValidUuid(requestedId)) {
         res.status(400).json({ error: 'Parâmetro usuarioId inválido.' });
@@ -73,6 +90,31 @@ router.get(
         nome: encontrado.nome,
         email: encontrado.email,
       };
+    } else if (user.perfil === Perfil.TV) {
+      // Conta TV não existe no Artia: usa ARTIA_DEFAULT_USER do .env (sem precisar gravar no Neon) ou o primeiro colaborador ativo
+      if (env.ARTIA_DEFAULT_USER.trim()) {
+        alvoUsuario = {
+          id: user.id,
+          nome: env.ARTIA_DEFAULT_USER.trim(),
+          email: '',
+        };
+      } else {
+        const primeiro = await prisma.usuario.findFirst({
+          where: { ativo: true, perfil: { not: Perfil.TV } },
+          orderBy: { nome: 'asc' },
+          select: { id: true, nome: true, email: true },
+        });
+        if (!primeiro) {
+          res.json({
+            artiaUserNome: null,
+            accountId: Number.parseInt(env.ARTIA_ACCOUNT_ID, 10) || 0,
+            alvoUsuarioId: user.id,
+            atividades: [],
+          });
+          return;
+        }
+        alvoUsuario = primeiro;
+      }
     }
 
     try {
@@ -116,9 +158,66 @@ router.get(
   })
 );
 
-// POST /api/artia/importar
+// GET /api/artia/equipe (Somente TECH_LEAD e TV — visão geral + rotação por membro da equipe no Artia)
+router.get(
+  '/equipe',
+  requireRole(Perfil.TECH_LEAD, Perfil.TV),
+  asyncHandler(async (req, res) => {
+    const forceRefresh = req.query.refresh === '1';
+    try {
+      const resultado = await listarAtividadesEquipeArtia(forceRefresh);
+      res.json(resultado);
+    } catch (err) {
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível consultar as atividades da equipe no Artia.';
+      res.status(502).json({
+        error: sanitizeString(rawMsg),
+      });
+    }
+  })
+);
+
+// GET /api/artia/sprints-horas (Exclusivo TECH_LEAD — horas por cliente/sprint MM/AAAA)
+router.get(
+  '/sprints-horas',
+  requireRole(Perfil.TECH_LEAD),
+  asyncHandler(async (req, res) => {
+    // Mês atual no fuso da equipe, não no do servidor (em UTC o mês "vira" às 21h do último dia)
+    const defaultMesAno = mesAnoAtualSaoPaulo();
+    const mesAno =
+      typeof req.query.mesAno === 'string' && req.query.mesAno.trim()
+        ? req.query.mesAno.trim()
+        : defaultMesAno;
+
+    if (!/^(0[1-9]|1[0-2])\/\d{4}$/.test(mesAno)) {
+      res.status(400).json({
+        error: 'Parâmetro mesAno inválido. Use o formato MM/AAAA (ex.: 12/2026).',
+      });
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === '1';
+    try {
+      const resultado = await listarHorasSprintsArtia(mesAno, forceRefresh);
+      res.json(resultado);
+    } catch (err) {
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível contabilizar as horas das sprints no Artia.';
+      res.status(502).json({
+        error: sanitizeString(rawMsg),
+      });
+    }
+  })
+);
+
+// POST /api/artia/importar (Bloqueado para perfil TV)
 router.post(
   '/importar',
+  requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD),
   asyncHandler(async (req, res) => {
     const parsed = importarArtiaSchema.safeParse(req.body);
     if (!parsed.success) {

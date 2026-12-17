@@ -11,6 +11,8 @@ process.env.NODE_ENV = 'test';
 process.env.TRUST_PROXY = '0';
 process.env.ARTIA_ACCOUNT_ID = '123';
 process.env.SMTP_HOST = '';
+// Os testes do modo somente leitura ligam a trava só durante o próprio teste (env.ARTIA_READ_ONLY)
+process.env.ARTIA_READ_ONLY = 'false';
 
 const COLAB = { id: '11111111-1111-4111-8111-111111111111', perfil: 'COLABORADOR' };
 const OUTRO = { id: '22222222-2222-4222-8222-222222222222', perfil: 'COLABORADOR' };
@@ -41,6 +43,7 @@ before(async () => {
       }),
     },
     atividade: {
+      update: registra('atividade.update', () => ({})),
       findMany: registra('atividade.findMany', () => []),
       findUnique: registra('atividade.findUnique', ({ where }) =>
         where.id === ATIVIDADE_DO_OUTRO
@@ -50,6 +53,7 @@ before(async () => {
     },
     apontamentoHoras: {
       findFirst: registra('apontamentoHoras.findFirst', () => ({ id: 'a', artiaSyncStatus: 'ERRO' })),
+      create: registra('apontamentoHoras.create', () => ({ id: 'novo' })),
       updateMany: registra('apontamentoHoras.updateMany', () => ({ count: proximoUpdateManyCount })),
     },
     tokenCadastro: {
@@ -95,6 +99,10 @@ test('Link do Artia de outro host ou de outra conta é recusado', () => {
   assert.equal(validar({ ...base, linkArtia: 'https://app.artia.com/a/123/activities/1' }).success, true);
 });
 
+test('atividade sem descrição e sem links continua válida (regressão do zod 4)', () => {
+  assert.equal(validar({ titulo: 'Teste', tipo: 'CONTATO_GLPI' }).success, true);
+});
+
 test('reenvio de apontamento já reservado por outro pedido devolve 409 (sem lançar horas em dobro)', async () => {
   proximoUpdateManyCount = 0;
   const res = await fetch(
@@ -125,4 +133,136 @@ test('rate limit do login não é burlado com X-Forwarded-For falso', async () =
     statuses.push(res.status);
   }
   assert.equal(statuses.at(-1), 429);
+});
+
+test('extrairGlpiTicketId extrai o número do chamado do título do Artia', async () => {
+  const { extrairGlpiTicketId } = await import('../src/services/artia.service');
+  assert.equal(extrairGlpiTicketId('Formulário de Melhoria Operacional - TD (9156)'), '9156');
+  assert.equal(extrairGlpiTicketId('CORREÇÃO - Painel C4 (9257)'), '9257');
+  assert.equal(extrairGlpiTicketId('Criação de filtros nos painéis'), null);
+});
+
+test('ARTIA_READ_ONLY=true não envia nada, grava NAO_APLICAVEL e não finge sucesso', async () => {
+  const { env } = await import('../src/config/env');
+  const { sincronizarComArtia } = await import('../src/services/artia.service');
+  env.ARTIA_READ_ONLY = true;
+  chamadas['atividade.update'] = [];
+  try {
+    const res = await sincronizarComArtia(
+      {
+        id: 'id-teste',
+        titulo: 'Teste',
+        status: 'ANDAMENTO',
+        ambiente: null,
+        linkArtia: 'https://app.artia.com/a/123/activities/999',
+        artiaSyncStatus: 'PENDENTE',
+      } as any,
+      COLAB.id,
+      'REENVIO_MANUAL'
+    );
+    assert.equal(res.sucesso, false);
+    assert.equal(res.status, 'NAO_APLICAVEL');
+    const update = chamadas['atividade.update'][0] as { data: { artiaSyncStatus: string } };
+    assert.equal(update.data.artiaSyncStatus, 'NAO_APLICAVEL');
+  } finally {
+    env.ARTIA_READ_ONLY = false;
+  }
+});
+
+test('ARTIA_READ_ONLY=true recusa apontamento de horas sem criar registro local', async () => {
+  const { env } = await import('../src/config/env');
+  env.ARTIA_READ_ONLY = true;
+  chamadas['apontamentoHoras.create'] = [];
+  try {
+    const res = await fetch(
+      `${base}/api/atividades/${ATIVIDADE_DO_OUTRO}/apontamentos`,
+      comoUsuario(OUTRO, {
+        method: 'POST',
+        body: JSON.stringify({ horas: 1, dataApontamento: '2026-12-10', descricao: 'Teste de horas' }),
+      })
+    );
+    assert.equal(res.status, 409);
+    assert.equal(chamadas['apontamentoHoras.create'].length, 0);
+  } finally {
+    env.ARTIA_READ_ONLY = false;
+  }
+});
+
+test('conta TV recebe 403 ao tentar importar atividade do Artia', async () => {
+  const res = await fetch(`${base}/api/artia/importar`, comoUsuario(TV, { method: 'POST', body: '{}' }));
+  assert.equal(res.status, 403);
+});
+
+test('COLABORADOR recebe 403 ao tentar listar equipe do Artia', async () => {
+  const res = await fetch(`${base}/api/artia/equipe`, comoUsuario(COLAB));
+  assert.equal(res.status, 403);
+});
+
+test('COLABORADOR e TV recebem 403 em /api/artia/sprints-horas (exclusivo TECH_LEAD)', async () => {
+  const rColab = await fetch(`${base}/api/artia/sprints-horas`, comoUsuario(COLAB));
+  const rTv = await fetch(`${base}/api/artia/sprints-horas`, comoUsuario(TV));
+  assert.equal(rColab.status, 403);
+  assert.equal(rTv.status, 403);
+});
+
+test('extrairClienteDePathSprint extrai o nome do cliente antes de Sprints', async () => {
+  const { extrairClienteDePathSprint } = await import('../src/services/artia.service');
+  assert.equal(
+    extrairClienteDePathSprint('Projetos - Conta > Cliente Alpha  - SP > Sprints  > Sprint 12/2026'),
+    'Cliente Alpha - SP'
+  );
+  assert.equal(
+    extrairClienteDePathSprint('Projetos - Conta > Cliente Beta > Sprints > Sprint 12/2026'),
+    'Cliente Beta'
+  );
+  assert.equal(extrairClienteDePathSprint('Projetos - Conta > Outra Pasta'), null);
+});
+
+test('buscarCotaMensalCliente casa nomes do Artia com variações de prefixo/estado', async () => {
+  const { buscarCotaMensalCliente } = await import('../src/services/artia.service');
+  const cotas = new Map([
+    ['cliente alpha', 80],
+    ['hospital exemplo norte', 60],
+    ['hospital gama', 40],
+    ['cliente beta', 50],
+  ]);
+  assert.equal(buscarCotaMensalCliente('Cliente Alpha - SP', cotas), 80);
+  assert.equal(buscarCotaMensalCliente('Exemplo Norte', cotas), 60);
+  assert.equal(buscarCotaMensalCliente('Hospital Central de Gama', cotas), 40);
+  assert.equal(buscarCotaMensalCliente('Cliente Beta', cotas), 50);
+  assert.equal(buscarCotaMensalCliente('Cliente Desconhecido', cotas), null);
+});
+
+test('cota do cliente usa a chave mais específica e casa por palavra inteira', async () => {
+  const { buscarCotaMensalCliente } = await import('../src/services/artia.service');
+  const cotas = new Map([
+    ['hospital sao lucas', 60],
+    ['hospital sao lucas norte', 40],
+    ['ana', 10],
+    ['santa ana', 70],
+  ]);
+  assert.equal(buscarCotaMensalCliente('Sao Lucas Norte', cotas), 40);
+  assert.equal(buscarCotaMensalCliente('Hospital Santa Ana', cotas), 70);
+  assert.equal(buscarCotaMensalCliente('Hospital Mariana', cotas), null);
+});
+
+test('mês padrão das sprints segue o fuso de São Paulo, não o do servidor', async () => {
+  const { mesAnoAtualSaoPaulo } = await import('../src/routes/artia.routes');
+  // 01/12 01:30 em UTC ainda é 30/11 22:30 em São Paulo
+  assert.equal(mesAnoAtualSaoPaulo(new Date('2026-12-01T01:30:00Z')), '11/2026');
+  assert.equal(mesAnoAtualSaoPaulo(new Date('2026-12-01T03:30:00Z')), '12/2026');
+});
+
+test('logout encerra o token: o mesmo cookie deixa de valer', async () => {
+  const opts = comoUsuario(COLAB);
+  assert.equal((await fetch(`${base}/api/auth/me`, opts)).status, 200);
+  await fetch(`${base}/api/auth/logout`, { ...opts, method: 'POST' });
+  assert.equal((await fetch(`${base}/api/auth/me`, opts)).status, 401);
+});
+
+test('token enviado pelo cabeçalho Bearer não é mais aceito', async () => {
+  const res = await fetch(`${base}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${sign(OUTRO)}` },
+  });
+  assert.equal(res.status, 401);
 });

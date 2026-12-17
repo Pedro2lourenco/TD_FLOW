@@ -1,6 +1,126 @@
 import { z } from 'zod';
-import { Ambiente, StatusAtividade, TipoAtividade } from '@prisma/client';
+import {
+  Ambiente,
+  EscopoAtividade,
+  StatusAtividade,
+  TipoAtividade,
+} from '@prisma/client';
 import { env } from '../config/env';
+
+const HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function calcularDuracaoHorario(
+  horaInicio: string,
+  horaFim: string
+): number | null {
+  if (!HHMM_REGEX.test(horaInicio) || !HHMM_REGEX.test(horaFim)) return null;
+  const [hIni, mIni] = horaInicio.split(':').map(Number);
+  const [hFim, mFim] = horaFim.split(':').map(Number);
+  const diffMin = hFim * 60 + mFim - (hIni * 60 + mIni);
+  if (diffMin <= 0 || diffMin > 24 * 60) return null;
+  return Number((diffMin / 60).toFixed(2));
+}
+
+const optionalTrimmed = (max: number) =>
+  z
+    .union([z.string().trim().max(max), z.null(), z.undefined()])
+    .transform((v) => (v && v.length > 0 ? v : null))
+    .optional();
+
+export const apontamentoPayloadSchema = z
+  .object({
+    dataApontamento: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Informe a data no formato AAAA-MM-DD')
+      .refine((val) => {
+        const d = new Date(`${val}T12:00:00.000Z`);
+        return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === val;
+      }, 'Data de calendário inválida'),
+    horaInicio: z
+      .union([z.string().trim().regex(HHMM_REGEX, 'Hora de início inválida (HH:MM)'), z.literal(''), z.null(), z.undefined()])
+      .transform((v) => (v && v.length > 0 ? v : null))
+      .optional(),
+    horaFim: z
+      .union([z.string().trim().regex(HHMM_REGEX, 'Hora de fim inválida (HH:MM)'), z.literal(''), z.null(), z.undefined()])
+      .transform((v) => (v && v.length > 0 ? v : null))
+      .optional(),
+    horas: z.coerce
+      .number()
+      .positive('Informe uma quantidade de horas maior que zero')
+      .max(24, 'O apontamento não pode exceder 24 horas por lançamento')
+      .optional(),
+    descricao: z
+      .string()
+      .trim()
+      .min(3, 'Informe uma descrição com pelo menos 3 caracteres')
+      .max(500, 'Descrição muito longa'),
+    tipoApontamento: z
+      .string()
+      .trim()
+      .min(1)
+      .max(60)
+      .default('Período de Trabalho'),
+    autorizadoPor: optionalTrimmed(120),
+    justificativa: optionalTrimmed(500),
+    comentarioAtividade: optionalTrimmed(2000),
+    customStatusId: z
+      .union([z.coerce.number().int().positive(), z.null(), z.undefined()])
+      .transform((v) => (typeof v === 'number' ? v : null))
+      .optional(),
+    folderId: z
+      .union([z.coerce.number().int().positive(), z.null(), z.undefined()])
+      .transform((v) => (typeof v === 'number' ? v : null))
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    const temInicio = Boolean(data.horaInicio);
+    const temFim = Boolean(data.horaFim);
+    if (temInicio !== temFim) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [temInicio ? 'horaFim' : 'horaInicio'],
+        message: 'Informe tanto a hora de início quanto a hora de fim.',
+      });
+      return;
+    }
+    if (data.horaInicio && data.horaFim) {
+      const dur = calcularDuracaoHorario(data.horaInicio, data.horaFim);
+      if (dur === null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['horaFim'],
+          message: 'A hora de fim deve ser maior que a hora de início.',
+        });
+      }
+    } else if (data.horas === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['horaInicio'],
+        message: 'Informe hora de início/fim ou a quantidade de horas.',
+      });
+    }
+  })
+  .transform((data) => {
+    const horasCalculadas =
+      data.horaInicio && data.horaFim
+        ? (calcularDuracaoHorario(data.horaInicio, data.horaFim) as number)
+        : (data.horas as number);
+    return {
+      dataApontamento: data.dataApontamento,
+      horaInicio: data.horaInicio ?? null,
+      horaFim: data.horaFim ?? null,
+      horas: horasCalculadas,
+      descricao: data.descricao,
+      tipoApontamento: data.tipoApontamento,
+      autorizadoPor: data.autorizadoPor ?? null,
+      justificativa: data.justificativa ?? null,
+      comentarioAtividade: data.comentarioAtividade ?? null,
+      customStatusId: data.customStatusId ?? null,
+      folderId: data.folderId ?? null,
+    };
+  });
+
+export type ValidatedApontamentoInput = z.infer<typeof apontamentoPayloadSchema>;
 
 const httpsUrlSchema = z
   .string()
@@ -59,6 +179,7 @@ export const baseAtividadeSchema = z.object({
     .optional(),
   tipo: z.nativeEnum(TipoAtividade),
   status: z.nativeEnum(StatusAtividade).default(StatusAtividade.ANDAMENTO),
+  escopo: z.nativeEnum(EscopoAtividade).default(EscopoAtividade.INDIVIDUAL),
   ambiente: z.union([z.nativeEnum(Ambiente), z.null(), z.undefined()]).optional(),
   linkArtia: optionalLinkArtia.optional(),
   linkGlpi: optionalHttpsUrl.optional(),
@@ -66,6 +187,11 @@ export const baseAtividadeSchema = z.object({
   syncArtiaAtualizado: z.boolean().optional().default(false),
   syncGlpiAtualizado: z.boolean().optional().default(false),
   responsavelId: z.string().uuid().optional(),
+  participantesIds: z
+    .array(z.string().uuid('ID de participante inválido'))
+    .max(30, 'Máximo de 30 participantes por atividade')
+    .optional()
+    .default([]),
 });
 
 export type ValidatedAtividadeInput = {
@@ -73,6 +199,7 @@ export type ValidatedAtividadeInput = {
   descricao: string | null;
   tipo: TipoAtividade;
   status: StatusAtividade;
+  escopo: EscopoAtividade;
   ambiente: Ambiente | null;
   linkArtia: string | null;
   linkGlpi: string | null;
@@ -80,6 +207,7 @@ export type ValidatedAtividadeInput = {
   syncArtiaAtualizado: boolean;
   syncGlpiAtualizado: boolean;
   responsavelId?: string;
+  participantesIds: string[];
 };
 
 export function validateAndNormalizeAtividade(
@@ -128,6 +256,7 @@ export function validateAndNormalizeAtividade(
           descricao: input.descricao ?? null,
           tipo: input.tipo,
           status: input.status,
+          escopo: input.escopo,
           ambiente: input.ambiente,
           linkArtia: input.linkArtia ?? null,
           linkGlpi: input.linkGlpi ?? null,
@@ -135,6 +264,7 @@ export function validateAndNormalizeAtividade(
           syncArtiaAtualizado: false,
           syncGlpiAtualizado: false,
           responsavelId: input.responsavelId,
+          participantesIds: Array.from(new Set(input.participantesIds)),
         },
       };
     }
@@ -154,6 +284,7 @@ export function validateAndNormalizeAtividade(
           descricao: input.descricao ?? null,
           tipo: input.tipo,
           status: input.status,
+          escopo: input.escopo,
           ambiente: input.ambiente,
           linkArtia: input.linkArtia ?? null,
           linkGlpi: input.linkGlpi ?? null,
@@ -161,6 +292,7 @@ export function validateAndNormalizeAtividade(
           syncArtiaAtualizado: Boolean(input.syncArtiaAtualizado),
           syncGlpiAtualizado: Boolean(input.syncGlpiAtualizado),
           responsavelId: input.responsavelId,
+          participantesIds: Array.from(new Set(input.participantesIds)),
         },
       };
     }
@@ -173,6 +305,7 @@ export function validateAndNormalizeAtividade(
           descricao: input.descricao ?? null,
           tipo: input.tipo,
           status: input.status,
+          escopo: input.escopo,
           ambiente: null,
           linkArtia: input.linkArtia ?? null,
           linkGlpi: input.linkGlpi ?? null,
@@ -180,6 +313,7 @@ export function validateAndNormalizeAtividade(
           syncArtiaAtualizado: false,
           syncGlpiAtualizado: false,
           responsavelId: input.responsavelId,
+          participantesIds: Array.from(new Set(input.participantesIds)),
         },
       };
     }
@@ -192,6 +326,7 @@ export function validateAndNormalizeAtividade(
           descricao: input.descricao ?? null,
           tipo: input.tipo,
           status: input.status,
+          escopo: input.escopo,
           ambiente: null,
           linkArtia: null,
           linkGlpi: input.linkGlpi ?? null,
@@ -199,6 +334,7 @@ export function validateAndNormalizeAtividade(
           syncArtiaAtualizado: false,
           syncGlpiAtualizado: false,
           responsavelId: input.responsavelId,
+          participantesIds: Array.from(new Set(input.participantesIds)),
         },
       };
     }

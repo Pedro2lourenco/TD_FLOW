@@ -43,7 +43,11 @@ export async function registrarLogsDeAtualizacao(
   antes: Atividade,
   depois: Atividade,
   usuarioId: string,
-  db: DbClient = prisma
+  db: DbClient = prisma,
+  opcoes?: {
+    participantesAntes?: string[];
+    participantesDepois?: string[];
+  }
 ): Promise<void> {
   const logs: LogEntryInput[] = [];
 
@@ -101,6 +105,7 @@ export async function registrarLogsDeAtualizacao(
     'titulo',
     'descricao',
     'tipo',
+    'escopo',
     'linkArtia',
     'linkGlpi',
     'responsavelId',
@@ -111,6 +116,20 @@ export async function registrarLogsDeAtualizacao(
       outrosCamposAlterados[campo] = {
         antes: antes[campo],
         depois: depois[campo],
+      };
+    }
+  }
+
+  if (opcoes?.participantesAntes && opcoes?.participantesDepois) {
+    const antesOrdenado = Array.from(new Set(opcoes.participantesAntes)).sort();
+    const depoisOrdenado = Array.from(new Set(opcoes.participantesDepois)).sort();
+    if (
+      antesOrdenado.length !== depoisOrdenado.length ||
+      antesOrdenado.some((id, i) => id !== depoisOrdenado[i])
+    ) {
+      outrosCamposAlterados.participantesIds = {
+        antes: antesOrdenado,
+        depois: depoisOrdenado,
       };
     }
   }

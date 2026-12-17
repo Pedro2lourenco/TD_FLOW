@@ -2,17 +2,22 @@ import { Router } from 'express';
 import {
   AcaoLog,
   Ambiente,
+  EscopoAtividade,
   Perfil,
   Prisma,
   StatusAtividade,
   StatusSyncArtia,
   TipoAtividade,
 } from '@prisma/client';
-import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { asyncHandler, isValidUuid } from '../lib/asyncHandler';
-import { authenticate, requireRole } from '../middleware/auth';
-import { validateAndNormalizeAtividade } from '../validators/atividade.validator';
+import { emitRealtimeEvent } from '../lib/realtime';
+import { sanitizeString } from '../lib/sanitize';
+import { authenticate, AuthUser, requireRole } from '../middleware/auth';
+import {
+  apontamentoPayloadSchema,
+  validateAndNormalizeAtividade,
+} from '../validators/atividade.validator';
 import { env } from '../config/env';
 import {
   registrarLog,
@@ -20,31 +25,24 @@ import {
 } from '../services/audit.service';
 import {
   ARTIA_READ_ONLY_MSG,
+  alterarStatusAtividadeArtia,
   apontarHorasNoArtia,
+  buildTimeEntryLockKey,
+  comentarAtividadeArtia,
+  criarAtividadeNoArtia,
+  encontrarStatusArtiaParaLocal,
+  extrairIdAtividadeArtia,
+  mapArtiaStatusToLocal,
+  obterMetadadosArtia,
+  pastaAbertaExisteNaContaArtia,
+  releaseTimeEntryLock,
   sincronizarComArtia,
+  tryAcquireTimeEntryLock,
+  validarCamposApontamentoArtia,
   verificarAcessoAtividadeArtia,
 } from '../services/artia.service';
 
 const router = Router();
-
-const apontamentoSchema = z.object({
-  horas: z.coerce
-    .number()
-    .positive('Informe uma quantidade de horas maior que zero')
-    .max(24, 'O apontamento não pode exceder 24 horas por lançamento'),
-  dataApontamento: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Informe a data no formato AAAA-MM-DD')
-    .refine((val) => {
-      const d = new Date(`${val}T12:00:00.000Z`);
-      return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === val;
-    }, 'Data de calendário inválida'),
-  descricao: z
-    .string()
-    .trim()
-    .min(3, 'Informe uma descrição com pelo menos 3 caracteres')
-    .max(500, 'Descrição muito longa'),
-});
 
 function getAtividadeInclude(includeEmail: boolean) {
   return {
@@ -64,7 +62,46 @@ function getAtividadeInclude(includeEmail: boolean) {
         perfil: true,
       },
     },
+    participantes: {
+      include: {
+        usuario: {
+          select: {
+            id: true,
+            nome: true,
+            email: includeEmail,
+            perfil: true,
+          },
+        },
+      },
+      orderBy: { criadoEm: 'asc' },
+    },
   } satisfies Prisma.AtividadeInclude;
+}
+
+function usuarioPodeAcessarAtividade(
+  user: AuthUser,
+  atividade: {
+    responsavelId: string;
+    participantes?: Array<{ usuarioId: string }>;
+  }
+): boolean {
+  if (user.perfil !== Perfil.COLABORADOR) return true;
+  return (
+    atividade.responsavelId === user.id ||
+    (atividade.participantes ?? []).some((p) => p.usuarioId === user.id)
+  );
+}
+
+function coletarDestinatariosAtividade(atividade: {
+  responsavelId: string;
+  participantes?: Array<{ usuarioId: string }>;
+}): string[] {
+  return Array.from(
+    new Set([
+      atividade.responsavelId,
+      ...(atividade.participantes ?? []).map((p) => p.usuarioId),
+    ])
+  );
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -74,7 +111,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 router.use(authenticate);
 
 // GET /api/atividades
-// Isolamento estrito no backend: COLABORADOR só enxerga atividades onde responsavelId == req.user.id
+// Isolamento estrito no backend: COLABORADOR só enxerga atividades onde é responsável ou foi alocado como participante
 router.get(
   '/',
   asyncHandler(async (req, res) => {
@@ -83,7 +120,12 @@ router.get(
     const where: Prisma.AtividadeWhereInput = {};
 
     if (user.perfil === Perfil.COLABORADOR) {
-      where.responsavelId = user.id;
+      andConditions.push({
+        OR: [
+          { responsavelId: user.id },
+          { participantes: { some: { usuarioId: user.id } } },
+        ],
+      });
     } else {
       const responsavelId = req.query.responsavelId as string | undefined;
       if (responsavelId) {
@@ -91,7 +133,12 @@ router.get(
           res.status(400).json({ error: 'Parâmetro responsavelId inválido.' });
           return;
         }
-        where.responsavelId = responsavelId;
+        andConditions.push({
+          OR: [
+            { responsavelId },
+            { participantes: { some: { usuarioId: responsavelId } } },
+          ],
+        });
       }
     }
 
@@ -177,9 +224,9 @@ router.get(
       return;
     }
 
-    if (user.perfil === Perfil.COLABORADOR && atividade.responsavelId !== user.id) {
+    if (!usuarioPodeAcessarAtividade(user, atividade)) {
       res.status(403).json({
-        error: 'Acesso negado. Você só pode visualizar suas próprias atividades.',
+        error: 'Acesso negado. Você só pode visualizar suas próprias atividades ou aquelas em que foi alocado.',
       });
       return;
     }
@@ -211,12 +258,27 @@ router.post(
 
     const data = validated.data;
 
-    // COLABORADOR só pode criar atividades para si mesmo; TECH_LEAD não pode atribuir à conta TV
-    let responsavelId = user.id;
-    if (user.perfil === Perfil.TECH_LEAD && data.responsavelId) {
+    // COLABORADOR só cria atividade INDIVIDUAL para si; TECH_LEAD pode criar INDIVIDUAL ou EQUIPE alocando pessoas
+    const escopoFinal =
+      user.perfil === Perfil.TECH_LEAD
+        ? data.escopo
+        : EscopoAtividade.INDIVIDUAL;
+
+    let responsavelAlvo: { id: string; nome: string; email: string } = {
+      id: user.id,
+      nome: user.nome,
+      email: user.email,
+    };
+
+    if (
+      user.perfil === Perfil.TECH_LEAD &&
+      escopoFinal === EscopoAtividade.EQUIPE &&
+      data.responsavelId &&
+      data.responsavelId !== user.id
+    ) {
       const alvo = await prisma.usuario.findUnique({
         where: { id: data.responsavelId },
-        select: { id: true, ativo: true, perfil: true },
+        select: { id: true, nome: true, email: true, ativo: true, perfil: true },
       });
       if (!alvo || !alvo.ativo || alvo.perfil === Perfil.TV) {
         res.status(400).json({
@@ -224,11 +286,99 @@ router.post(
         });
         return;
       }
-      responsavelId = alvo.id;
+      responsavelAlvo = { id: alvo.id, nome: alvo.nome, email: alvo.email };
     }
 
-    if (data.linkArtia) {
-      const erroArtia = await verificarAcessoAtividadeArtia(user, data.linkArtia);
+    let participantesValidados: Array<{ id: string; nome: string; email: string }> = [];
+    if (
+      user.perfil === Perfil.TECH_LEAD &&
+      escopoFinal === EscopoAtividade.EQUIPE &&
+      data.participantesIds.length > 0
+    ) {
+      const idsExtras = data.participantesIds.filter((pid) => pid !== responsavelAlvo.id);
+      if (idsExtras.length > 0) {
+        const encontrados = await prisma.usuario.findMany({
+          where: { id: { in: idsExtras } },
+          select: { id: true, nome: true, email: true, ativo: true, perfil: true },
+        });
+        if (
+          encontrados.length !== idsExtras.length ||
+          encontrados.some((u) => !u.ativo || u.perfil === Perfil.TV)
+        ) {
+          res.status(400).json({
+            error: 'Um ou mais participantes alocados são inválidos, inativos ou incompatíveis.',
+          });
+          return;
+        }
+        participantesValidados = encontrados.map((u) => ({
+          id: u.id,
+          nome: u.nome,
+          email: u.email,
+        }));
+      }
+    }
+
+    const criarNoArtia = req.body.criarNoArtia === true;
+    const artiaFolderId =
+      typeof req.body.artiaFolderId === 'number' ||
+      (typeof req.body.artiaFolderId === 'string' && /^\d+$/.test(req.body.artiaFolderId))
+        ? Number.parseInt(String(req.body.artiaFolderId), 10)
+        : null;
+
+    let linkArtiaFinal = data.linkArtia;
+    let criadaNoArtiaAgora = false;
+
+    if (criarNoArtia) {
+      if (user.perfil !== Perfil.TECH_LEAD) {
+        res.status(403).json({
+          error: 'Apenas Tech Lead pode criar novas atividades diretamente no Artia.',
+        });
+        return;
+      }
+      if (env.ARTIA_READ_ONLY) {
+        res.status(409).json({ error: ARTIA_READ_ONLY_MSG });
+        return;
+      }
+      if (!artiaFolderId || artiaFolderId <= 0) {
+        res.status(400).json({
+          error: 'Selecione a pasta/projeto do Artia onde a atividade será criada.',
+        });
+        return;
+      }
+      try {
+        const pastaValida = await pastaAbertaExisteNaContaArtia(artiaFolderId);
+        if (!pastaValida) {
+          res.status(400).json({
+            error:
+              'A pasta selecionada não pertence à conta Artia configurada ou não está aberta.',
+          });
+          return;
+        }
+        const artiaRes = await criarAtividadeNoArtia({
+          titulo: data.titulo,
+          descricao: data.descricao,
+          folderId: artiaFolderId,
+          responsavel: { nome: responsavelAlvo.nome, email: responsavelAlvo.email },
+          participantes: participantesValidados.map((p) => ({
+            nome: p.nome,
+            email: p.email,
+          })),
+          criador: { nome: user.nome, email: user.email },
+        });
+        linkArtiaFinal = artiaRes.linkArtia;
+        criadaNoArtiaAgora = true;
+      } catch (err) {
+        res.status(502).json({
+          error: sanitizeString(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível criar a atividade no Artia.'
+          ),
+        });
+        return;
+      }
+    } else if (linkArtiaFinal) {
+      const erroArtia = await verificarAcessoAtividadeArtia(user, linkArtiaFinal);
       if (erroArtia) {
         res.status(403).json({ error: erroArtia });
         return;
@@ -236,11 +386,13 @@ router.post(
     }
 
     const agora = new Date();
-    const inicialArtiaStatus = data.linkArtia
-      ? StatusSyncArtia.PENDENTE
-      : StatusSyncArtia.NAO_APLICAVEL;
+    const inicialArtiaStatus = criadaNoArtiaAgora
+      ? StatusSyncArtia.SINCRONIZADO
+      : linkArtiaFinal
+        ? StatusSyncArtia.PENDENTE
+        : StatusSyncArtia.NAO_APLICAVEL;
 
-    // Gravação atômica da atividade + log de auditoria imutável
+    // Gravação atômica da atividade + alocações + log de auditoria imutável
     const criada = await prisma.$transaction(async (tx) => {
       const created = await tx.atividade.create({
         data: {
@@ -248,16 +400,27 @@ router.post(
           descricao: data.descricao,
           tipo: data.tipo,
           status: data.status,
+          escopo: escopoFinal,
           ambiente: data.ambiente,
-          linkArtia: data.linkArtia,
+          linkArtia: linkArtiaFinal,
           linkGlpi: data.linkGlpi,
           linkCommit: data.linkCommit,
           syncArtiaAtualizado: data.syncArtiaAtualizado,
           syncGlpiAtualizado: data.syncGlpiAtualizado,
           artiaSyncStatus: inicialArtiaStatus,
-          responsavelId,
+          artiaLastSyncAt: criadaNoArtiaAgora ? agora : null,
+          responsavelId: responsavelAlvo.id,
           ultimaAtualizacaoPorId: user.id,
           ultimaAtualizacaoEm: agora,
+          ...(participantesValidados.length > 0
+            ? {
+                participantes: {
+                  createMany: {
+                    data: participantesValidados.map((p) => ({ usuarioId: p.id })),
+                  },
+                },
+              }
+            : {}),
         },
       });
 
@@ -271,7 +434,10 @@ router.post(
             titulo: created.titulo,
             tipo: created.tipo,
             status: created.status,
+            escopo: created.escopo,
             ambiente: created.ambiente,
+            responsavelId: responsavelAlvo.id,
+            participantesIds: participantesValidados.map((p) => p.id),
             linkArtia: created.linkArtia,
             linkGlpi: created.linkGlpi,
             linkCommit: created.linkCommit,
@@ -285,13 +451,24 @@ router.post(
       return created;
     });
 
-    if (criada.linkArtia) {
+    if (criada.linkArtia && !criadaNoArtiaAgora) {
       await sincronizarComArtia(criada, user.id, 'CRIACAO');
     }
 
     const atualizada = await prisma.atividade.findUnique({
       where: { id: criada.id },
       include: getAtividadeInclude(true),
+    });
+
+    emitRealtimeEvent({
+      tipo: 'atividade_atualizada',
+      atividadeId: criada.id,
+      destinatariosIds: [
+        responsavelAlvo.id,
+        user.id,
+        ...participantesValidados.map((p) => p.id),
+      ],
+      origemUsuarioId: user.id,
     });
 
     res.status(201).json({ atividade: atualizada });
@@ -317,6 +494,7 @@ router.patch(
     const user = req.user!;
     const existente = await prisma.atividade.findUnique({
       where: { id },
+      include: { participantes: { select: { usuarioId: true } } },
     });
 
     if (!existente) {
@@ -324,20 +502,25 @@ router.patch(
       return;
     }
 
-    if (user.perfil === Perfil.COLABORADOR && existente.responsavelId !== user.id) {
+    if (!usuarioPodeAcessarAtividade(user, existente)) {
       res.status(403).json({
-        error: 'Acesso negado. Você só pode editar suas próprias atividades.',
+        error: 'Acesso negado. Você só pode editar suas próprias atividades ou aquelas em que foi alocado.',
       });
       return;
     }
 
     const body = req.body;
+    const participantesAtuais = (existente.participantes ?? []).map((p) => p.usuarioId);
     const mergedInput = {
       titulo: body.titulo ?? existente.titulo,
       descricao:
         body.descricao !== undefined ? body.descricao : existente.descricao,
       tipo: body.tipo ?? existente.tipo,
       status: body.status ?? existente.status,
+      escopo:
+        user.perfil === Perfil.TECH_LEAD && body.escopo !== undefined
+          ? body.escopo
+          : existente.escopo,
       ambiente:
         body.ambiente !== undefined ? body.ambiente : existente.ambiente,
       linkArtia:
@@ -358,6 +541,10 @@ router.patch(
         user.perfil === Perfil.TECH_LEAD && typeof body.responsavelId === 'string'
           ? body.responsavelId
           : existente.responsavelId,
+      participantesIds:
+        user.perfil === Perfil.TECH_LEAD && Array.isArray(body.participantesIds)
+          ? body.participantesIds
+          : participantesAtuais,
     };
 
     const validated = validateAndNormalizeAtividade(mergedInput);
@@ -371,7 +558,7 @@ router.patch(
 
     const data = validated.data;
 
-    // Valida reatribuição de responsável pela Tech Lead (não pode ser inativo nem perfil TV)
+    // Valida reatribuição de responsável e participantes pela Tech Lead (não pode ser inativo nem perfil TV)
     let responsavelIdFinal = existente.responsavelId;
     if (
       user.perfil === Perfil.TECH_LEAD &&
@@ -391,6 +578,34 @@ router.patch(
       responsavelIdFinal = alvo.id;
     }
 
+    let participantesFinaisIds = participantesAtuais;
+    let atualizarParticipantes = false;
+    if (
+      user.perfil === Perfil.TECH_LEAD &&
+      (Array.isArray(body.participantesIds) || body.escopo !== undefined)
+    ) {
+      atualizarParticipantes = true;
+      participantesFinaisIds =
+        data.escopo === EscopoAtividade.EQUIPE
+          ? data.participantesIds.filter((pid) => pid !== responsavelIdFinal)
+          : [];
+      if (participantesFinaisIds.length > 0) {
+        const encontrados = await prisma.usuario.findMany({
+          where: { id: { in: participantesFinaisIds } },
+          select: { id: true, ativo: true, perfil: true },
+        });
+        if (
+          encontrados.length !== participantesFinaisIds.length ||
+          encontrados.some((u) => !u.ativo || u.perfil === Perfil.TV)
+        ) {
+          res.status(400).json({
+            error: 'Um ou mais participantes alocados são inválidos, inativos ou incompatíveis.',
+          });
+          return;
+        }
+      }
+    }
+
     if (data.linkArtia && data.linkArtia !== existente.linkArtia) {
       const erroArtia = await verificarAcessoAtividadeArtia(user, data.linkArtia);
       if (erroArtia) {
@@ -399,17 +614,33 @@ router.patch(
       }
     }
 
-    // Só comenta no Artia quando muda algo que aparece no comentário (evita spam e espera de até 15s)
-    const precisaSincronizarArtia =
+    let artiaCustomStatusId: number | null = null;
+    if (
+      body.artiaCustomStatusId !== undefined &&
+      body.artiaCustomStatusId !== null &&
+      body.artiaCustomStatusId !== ''
+    ) {
+      const parsedStatusId = Number(body.artiaCustomStatusId);
+      if (!Number.isInteger(parsedStatusId) || parsedStatusId <= 0) {
+        res.status(400).json({ error: 'Status do Artia inválido.' });
+        return;
+      }
+      artiaCustomStatusId = parsedStatusId;
+    }
+
+    const mudouStatusLocal = data.status !== existente.status;
+    const mudouOutrosCamposArtia =
       Boolean(data.linkArtia) &&
       (data.linkArtia !== existente.linkArtia ||
         data.titulo !== existente.titulo ||
-        data.status !== existente.status ||
         data.ambiente !== existente.ambiente);
+    const deveRefletirStatusArtia =
+      Boolean(data.linkArtia) && (mudouStatusLocal || artiaCustomStatusId !== null);
+    const precisaSincronizarArtia = mudouOutrosCamposArtia || deveRefletirStatusArtia;
 
     const agora = new Date();
 
-    // Atualização atômica da atividade + gravação de logs de auditoria
+    // Atualização atômica da atividade + alocações + gravação de logs de auditoria
     const atualizada = await prisma.$transaction(async (tx) => {
       const updated = await tx.atividade.update({
         where: { id: existente.id },
@@ -418,6 +649,7 @@ router.patch(
           descricao: data.descricao,
           tipo: data.tipo,
           status: data.status,
+          escopo: data.escopo,
           ambiente: data.ambiente,
           linkArtia: data.linkArtia,
           linkGlpi: data.linkGlpi,
@@ -435,11 +667,121 @@ router.patch(
         },
       });
 
-      await registrarLogsDeAtualizacao(existente, updated, user.id, tx);
+      if (atualizarParticipantes) {
+        await tx.atividadeParticipante.deleteMany({
+          where: { atividadeId: existente.id },
+        });
+        if (participantesFinaisIds.length > 0) {
+          await tx.atividadeParticipante.createMany({
+            data: participantesFinaisIds.map((usuarioId) => ({
+              atividadeId: existente.id,
+              usuarioId,
+            })),
+          });
+        }
+      }
+
+      await registrarLogsDeAtualizacao(existente, updated, user.id, tx, {
+        participantesAntes: participantesAtuais,
+        participantesDepois: participantesFinaisIds,
+      });
       return updated;
     });
 
-    if (precisaSincronizarArtia) {
+    let artiaStatusAtualizado: string | null = null;
+    let avisoArtia: string | null = null;
+    let erroAcessoArtia: string | null = null;
+    const artiaActivityId = atualizada.linkArtia
+      ? extrairIdAtividadeArtia(atualizada.linkArtia)
+      : null;
+
+    if (deveRefletirStatusArtia && atualizada.linkArtia && artiaActivityId) {
+      if (env.ARTIA_READ_ONLY) {
+        avisoArtia = ARTIA_READ_ONLY_MSG;
+      } else {
+        erroAcessoArtia = await verificarAcessoAtividadeArtia(user, atualizada.linkArtia);
+        if (erroAcessoArtia) {
+          avisoArtia = erroAcessoArtia;
+          await prisma.atividade.update({
+            where: { id: atualizada.id },
+            data: {
+              artiaSyncStatus: StatusSyncArtia.ERRO,
+              artiaSyncError: erroAcessoArtia,
+            },
+          });
+        } else {
+          try {
+            let targetStatusId = artiaCustomStatusId;
+            if (!targetStatusId) {
+              const meta = await obterMetadadosArtia();
+              targetStatusId =
+                encontrarStatusArtiaParaLocal(meta.customStatuses, data.status)?.id ?? null;
+            }
+            if (targetStatusId) {
+              const st = await alterarStatusAtividadeArtia({
+                artiaActivityId,
+                customStatusId: targetStatusId,
+              });
+              artiaStatusAtualizado = st.statusName;
+              const syncAgora = new Date();
+              await prisma.atividade.update({
+                where: { id: atualizada.id },
+                data: {
+                  artiaSyncStatus: StatusSyncArtia.SINCRONIZADO,
+                  artiaLastSyncAt: syncAgora,
+                  artiaSyncError: null,
+                },
+              });
+              await registrarLog({
+                atividadeId: atualizada.id,
+                usuarioId: user.id,
+                acao: AcaoLog.SYNC_ARTIA_SUCESSO,
+                valorAnterior: { artiaSyncStatus: atualizada.artiaSyncStatus },
+                valorNovo: {
+                  origem: 'REFLEXO_STATUS_ARTIA',
+                  artiaActivityId,
+                  artiaStatusName: st.statusName,
+                  customStatusId: targetStatusId,
+                },
+              });
+            }
+          } catch (err) {
+            avisoArtia = sanitizeString(
+              err instanceof Error
+                ? err.message
+                : 'Atividade atualizada localmente, mas falhou ao refletir status no Artia.'
+            );
+            const erroAgora = new Date();
+            await prisma.atividade.update({
+              where: { id: atualizada.id },
+              data: {
+                artiaSyncStatus: StatusSyncArtia.ERRO,
+                artiaLastSyncAt: erroAgora,
+                artiaSyncError: avisoArtia,
+              },
+            });
+            await registrarLog({
+              atividadeId: atualizada.id,
+              usuarioId: user.id,
+              acao: AcaoLog.SYNC_ARTIA_ERRO,
+              valorAnterior: { artiaSyncStatus: atualizada.artiaSyncStatus },
+              valorNovo: {
+                origem: 'REFLEXO_STATUS_ARTIA',
+                artiaActivityId,
+                erro: avisoArtia,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    if (
+      !erroAcessoArtia &&
+      (mudouOutrosCamposArtia ||
+        (deveRefletirStatusArtia && !artiaStatusAtualizado && !avisoArtia) ||
+        (deveRefletirStatusArtia && env.ARTIA_READ_ONLY))
+    ) {
       await sincronizarComArtia(atualizada, user.id, 'ATUALIZACAO');
     }
 
@@ -448,7 +790,22 @@ router.patch(
       include: getAtividadeInclude(true),
     });
 
-    res.json({ atividade: resultado });
+    emitRealtimeEvent({
+      tipo: artiaStatusAtualizado ? 'artia_atualizado' : 'atividade_atualizada',
+      atividadeId: atualizada.id,
+      artiaActivityId: artiaActivityId ?? undefined,
+      destinatariosIds: Array.from(
+        new Set([
+          existente.responsavelId,
+          responsavelIdFinal,
+          ...participantesAtuais,
+          ...participantesFinaisIds,
+        ])
+      ),
+      origemUsuarioId: user.id,
+    });
+
+    res.json({ atividade: resultado, artiaStatusAtualizado, avisoArtia });
   })
 );
 
@@ -466,6 +823,7 @@ router.post(
     const user = req.user!;
     const atividade = await prisma.atividade.findUnique({
       where: { id },
+      include: { participantes: { select: { usuarioId: true } } },
     });
 
     if (!atividade) {
@@ -473,7 +831,7 @@ router.post(
       return;
     }
 
-    if (user.perfil === Perfil.COLABORADOR && atividade.responsavelId !== user.id) {
+    if (!usuarioPodeAcessarAtividade(user, atividade)) {
       res.status(403).json({
         error: 'Acesso negado. Você só pode sincronizar suas próprias atividades.',
       });
@@ -496,6 +854,13 @@ router.post(
     const atualizada = await prisma.atividade.findUnique({
       where: { id: atividade.id },
       include: getAtividadeInclude(true),
+    });
+
+    emitRealtimeEvent({
+      tipo: 'atividade_atualizada',
+      atividadeId: atividade.id,
+      destinatariosIds: coletarDestinatariosAtividade(atividade),
+      origemUsuarioId: user.id,
     });
 
     res.status(syncResult.sucesso ? 200 : 502).json({
@@ -521,7 +886,11 @@ router.get(
     const user = req.user!;
     const atividade = await prisma.atividade.findUnique({
       where: { id },
-      select: { id: true, responsavelId: true },
+      select: {
+        id: true,
+        responsavelId: true,
+        participantes: { select: { usuarioId: true } },
+      },
     });
 
     if (!atividade) {
@@ -529,7 +898,7 @@ router.get(
       return;
     }
 
-    if (user.perfil === Perfil.COLABORADOR && atividade.responsavelId !== user.id) {
+    if (!usuarioPodeAcessarAtividade(user, atividade)) {
       res.status(403).json({
         error: 'Acesso negado aos apontamentos desta atividade.',
       });
@@ -550,7 +919,7 @@ router.get(
   })
 );
 
-// POST /api/atividades/:id/apontamentos (Apontar horas no Artia)
+// POST /api/atividades/:id/apontamentos (Apontar horas no Artia com início/fim, período, autorizador, comentário e status)
 router.post(
   '/:id/apontamentos',
   requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD),
@@ -561,10 +930,10 @@ router.post(
       return;
     }
 
-    const parsed = apontamentoSchema.safeParse(req.body);
+    const parsed = apontamentoPayloadSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
-        error: 'Dados de apontamento inválidos.',
+        error: parsed.error.issues[0]?.message || 'Dados de apontamento inválidos.',
         details: parsed.error.flatten().fieldErrors,
       });
       return;
@@ -573,6 +942,7 @@ router.post(
     const user = req.user!;
     const atividade = await prisma.atividade.findUnique({
       where: { id },
+      include: { participantes: { select: { usuarioId: true } } },
     });
 
     if (!atividade) {
@@ -580,9 +950,9 @@ router.post(
       return;
     }
 
-    if (user.perfil === Perfil.COLABORADOR && atividade.responsavelId !== user.id) {
+    if (!usuarioPodeAcessarAtividade(user, atividade)) {
       res.status(403).json({
-        error: 'Acesso negado. Você só pode apontar horas nas suas próprias atividades.',
+        error: 'Acesso negado. Você só pode apontar horas nas suas próprias atividades ou nas em que foi alocado.',
       });
       return;
     }
@@ -599,33 +969,200 @@ router.post(
       return;
     }
 
-    const criado = await prisma.apontamentoHoras.create({
-      data: {
-        atividadeId: atividade.id,
-        usuarioId: user.id,
-        horas: parsed.data.horas,
-        dataApontamento: new Date(`${parsed.data.dataApontamento}T12:00:00.000Z`),
-        descricao: parsed.data.descricao,
-        artiaSyncStatus: StatusSyncArtia.PENDENTE,
-      },
+    const artiaActivityId = extrairIdAtividadeArtia(atividade.linkArtia);
+    if (!artiaActivityId) {
+      res.status(400).json({
+        error: 'Não foi possível identificar o ID da atividade no Link do Artia.',
+      });
+      return;
+    }
+
+    const erroAcessoArtia = await verificarAcessoAtividadeArtia(user, atividade.linkArtia);
+    if (erroAcessoArtia) {
+      res.status(403).json({ error: erroAcessoArtia });
+      return;
+    }
+
+    try {
+      await validarCamposApontamentoArtia({
+        tipoApontamento: parsed.data.tipoApontamento,
+        autorizadoPor: parsed.data.autorizadoPor,
+        justificativa: parsed.data.justificativa,
+      });
+    } catch (err) {
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível validar os campos do apontamento no Artia.';
+      const statusCode = /inválid|não está na lista/i.test(rawMsg) ? 400 : 502;
+      res.status(statusCode).json({ error: sanitizeString(rawMsg) });
+      return;
+    }
+
+    const lockKey = buildTimeEntryLockKey({
+      usuarioId: user.id,
+      artiaActivityId,
+      dataApontamento: parsed.data.dataApontamento,
+      horaInicio: parsed.data.horaInicio,
+      horaFim: parsed.data.horaFim,
+      horas: parsed.data.horas,
     });
+    if (!tryAcquireTimeEntryLock(lockKey)) {
+      res.status(409).json({
+        error:
+          'Este apontamento já está sendo enviado ao Artia. Aguarde a conclusão para evitar duplicidade.',
+      });
+      return;
+    }
 
-    const syncResult = await apontarHorasNoArtia(criado, atividade, user.id);
-
-    const atualizado = await prisma.apontamentoHoras.findUnique({
-      where: { id: criado.id },
-      include: {
-        usuario: {
-          select: { id: true, nome: true, perfil: true, fotoPerfilUrl: true },
+    try {
+      const criado = await prisma.apontamentoHoras.create({
+        data: {
+          atividadeId: atividade.id,
+          usuarioId: user.id,
+          horas: parsed.data.horas,
+          dataApontamento: new Date(`${parsed.data.dataApontamento}T12:00:00.000Z`),
+          horaInicio: parsed.data.horaInicio,
+          horaFim: parsed.data.horaFim,
+          tipoApontamento: parsed.data.tipoApontamento,
+          autorizadoPor: parsed.data.autorizadoPor,
+          justificativa: parsed.data.justificativa,
+          descricao: parsed.data.descricao,
+          artiaSyncStatus: StatusSyncArtia.PENDENTE,
         },
-      },
-    });
+      });
 
-    res.status(201).json({
-      sucessoArtia: syncResult.sucesso,
-      erroArtia: syncResult.erro,
-      apontamento: atualizado,
-    });
+      const syncResult = await apontarHorasNoArtia(criado, atividade, user.id, {
+        nome: user.nome,
+        email: user.email,
+      });
+
+      const avisos: string[] = [];
+      let statusAtualizado: string | null = null;
+      if (syncResult.sucesso) {
+        if (parsed.data.comentarioAtividade) {
+          try {
+            const c = await comentarAtividadeArtia({
+              artiaActivityId,
+              comentario: parsed.data.comentarioAtividade,
+              ator: { nome: user.nome, email: user.email },
+            });
+            await registrarLog({
+              atividadeId: atividade.id,
+              usuarioId: user.id,
+              acao: AcaoLog.ATUALIZACAO,
+              valorAnterior: null,
+              valorNovo: {
+                origem: 'APONTAMENTO_COMENTARIO_ARTIA',
+                artiaActivityId,
+                commentId: c.commentId,
+              },
+            });
+          } catch (err) {
+            avisos.push(
+              `Horas enviadas, mas o comentário falhou: ${sanitizeString(err instanceof Error ? err.message : 'erro desconhecido')}`
+            );
+          }
+        }
+        if (parsed.data.customStatusId) {
+          try {
+            const st = await alterarStatusAtividadeArtia({
+              artiaActivityId,
+              customStatusId: parsed.data.customStatusId,
+              folderId: parsed.data.folderId,
+            });
+            statusAtualizado = st.statusName;
+            const novoStatusLocal = mapArtiaStatusToLocal(
+              st.statusName,
+              st.closesActivity
+            ) as StatusAtividade;
+            const bloqueadoPorCommit =
+              atividade.tipo === TipoAtividade.PROJETO &&
+              novoStatusLocal === StatusAtividade.CONCLUIDO &&
+              !atividade.linkCommit;
+            if (novoStatusLocal !== atividade.status && !bloqueadoPorCommit) {
+              const agora = new Date();
+              await prisma.$transaction(async (tx) => {
+                await tx.atividade.update({
+                  where: { id: atividade.id },
+                  data: {
+                    status: novoStatusLocal,
+                    ultimaAtualizacaoPorId: user.id,
+                    ultimaAtualizacaoEm: agora,
+                  },
+                });
+                await registrarLog(
+                  {
+                    atividadeId: atividade.id,
+                    usuarioId: user.id,
+                    acao: AcaoLog.MUDANCA_STATUS,
+                    valorAnterior: { status: atividade.status },
+                    valorNovo: {
+                      status: novoStatusLocal,
+                      origem: 'APONTAMENTO_STATUS_ARTIA',
+                      artiaActivityId,
+                      artiaStatusName: st.statusName,
+                      customStatusId: parsed.data.customStatusId,
+                    },
+                  },
+                  tx
+                );
+              });
+            } else {
+              if (bloqueadoPorCommit) {
+                avisos.push(
+                  'Status atualizado no Artia, mas no FlowSync o Projeto exige Link do Commit para marcar como Concluído.'
+                );
+              }
+              await registrarLog({
+                atividadeId: atividade.id,
+                usuarioId: user.id,
+                acao: AcaoLog.ATUALIZACAO,
+                valorAnterior: null,
+                valorNovo: {
+                  origem: 'APONTAMENTO_STATUS_ARTIA',
+                  artiaActivityId,
+                  artiaStatusName: st.statusName,
+                  customStatusId: parsed.data.customStatusId,
+                  ...(bloqueadoPorCommit ? { bloqueioLocal: 'PROJETO_SEM_COMMIT' } : {}),
+                },
+              });
+            }
+          } catch (err) {
+            avisos.push(
+              `Horas enviadas, mas o status no Artia falhou: ${sanitizeString(err instanceof Error ? err.message : 'erro desconhecido')}`
+            );
+          }
+        }
+      }
+
+      const atualizado = await prisma.apontamentoHoras.findUnique({
+        where: { id: criado.id },
+        include: {
+          usuario: {
+            select: { id: true, nome: true, perfil: true, fotoPerfilUrl: true },
+          },
+        },
+      });
+
+      emitRealtimeEvent({
+        tipo: 'apontamento_criado',
+        atividadeId: atividade.id,
+        artiaActivityId,
+        destinatariosIds: coletarDestinatariosAtividade(atividade),
+        origemUsuarioId: user.id,
+      });
+
+      res.status(201).json({
+        sucessoArtia: syncResult.sucesso,
+        erroArtia: syncResult.erro,
+        statusAtualizado,
+        avisos,
+        apontamento: atualizado,
+      });
+    } finally {
+      releaseTimeEntryLock(lockKey);
+    }
   })
 );
 
@@ -642,13 +1179,16 @@ router.post(
     }
 
     const user = req.user!;
-    const atividade = await prisma.atividade.findUnique({ where: { id } });
+    const atividade = await prisma.atividade.findUnique({
+      where: { id },
+      include: { participantes: { select: { usuarioId: true } } },
+    });
     if (!atividade) {
       res.status(404).json({ error: 'Atividade não encontrada.' });
       return;
     }
 
-    if (user.perfil === Perfil.COLABORADOR && atividade.responsavelId !== user.id) {
+    if (!usuarioPodeAcessarAtividade(user, atividade)) {
       res.status(403).json({ error: 'Acesso negado.' });
       return;
     }
@@ -700,7 +1240,22 @@ router.post(
       return;
     }
 
-    const syncResult = await apontarHorasNoArtia(apontamento, atividade, user.id);
+    if (atividade.linkArtia) {
+      const erroAcessoArtia = await verificarAcessoAtividadeArtia(user, atividade.linkArtia);
+      if (erroAcessoArtia) {
+        await prisma.apontamentoHoras.update({
+          where: { id: apontamento.id },
+          data: { artiaSyncStatus: apontamento.artiaSyncStatus },
+        });
+        res.status(403).json({ error: erroAcessoArtia });
+        return;
+      }
+    }
+
+    const syncResult = await apontarHorasNoArtia(apontamento, atividade, user.id, {
+      nome: user.nome,
+      email: user.email,
+    });
 
     const atualizado = await prisma.apontamentoHoras.findUnique({
       where: { id: apontamento.id },
@@ -709,6 +1264,13 @@ router.post(
           select: { id: true, nome: true, perfil: true, fotoPerfilUrl: true },
         },
       },
+    });
+
+    emitRealtimeEvent({
+      tipo: 'apontamento_criado',
+      atividadeId: atividade.id,
+      destinatariosIds: coletarDestinatariosAtividade(atividade),
+      origemUsuarioId: user.id,
     });
 
     res.status(syncResult.sucesso ? 200 : 502).json({

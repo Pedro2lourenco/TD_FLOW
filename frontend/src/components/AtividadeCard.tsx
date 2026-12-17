@@ -9,9 +9,11 @@ import {
   History,
   Link2,
   RefreshCw,
+  Users,
 } from 'lucide-react';
 import {
   AMBIENTE_LABELS,
+  ArtiaCustomStatusDef,
   Atividade,
   formatDateTime,
   Perfil,
@@ -27,8 +29,13 @@ export interface AtividadeCardProps {
   readonly readOnly?: boolean;
   readonly tvLarge?: boolean;
   readonly syncingId: string | null;
+  readonly updatingStatusId?: string | null;
+  readonly artiaStatuses?: ArtiaCustomStatusDef[];
+  readonly artiaReadOnly?: boolean;
   readonly onEdit: (atividade: Atividade) => void;
   readonly onSyncArtia: (atividade: Atividade) => void;
+  readonly onChangeArtiaStatus?: (atividade: Atividade, customStatusId: number) => void;
+  readonly onChangeLocalStatus?: (atividade: Atividade, novoStatus: StatusAtividade) => void;
   readonly onLogHours?: (atividade: Atividade) => void;
   readonly onViewLogs?: (atividade: Atividade) => void;
 }
@@ -91,13 +98,38 @@ export const AtividadeCard: React.FC<AtividadeCardProps> = ({
   readOnly = false,
   tvLarge = false,
   syncingId,
+  updatingStatusId = null,
+  artiaStatuses = [],
+  artiaReadOnly = false,
   onEdit,
   onSyncArtia,
+  onChangeArtiaStatus,
+  onChangeLocalStatus,
   onLogHours,
   onViewLogs,
 }) => {
+  const isArtiaOnly = atividade.id.startsWith('artia:');
   const isReadOnly = readOnly || perfil === 'TV';
+  const canLogHours = Boolean(
+    perfil !== 'TV' && atividade.linkArtia && onLogHours
+  );
+  const canChangeArtiaStatus = Boolean(
+    !tvLarge &&
+      perfil !== 'TV' &&
+      atividade.linkArtia &&
+      artiaStatuses.length > 0 &&
+      onChangeArtiaStatus
+  );
+  const canChangeLocalStatus = Boolean(
+    !tvLarge && !isReadOnly && !isArtiaOnly && onChangeLocalStatus
+  );
+  const isUpdatingStatus = updatingStatusId === atividade.id;
+  const artiaStatusPresente = Boolean(
+    atividade.artiaCustomStatusId &&
+      artiaStatuses.some((s) => s.id === atividade.artiaCustomStatusId)
+  );
   const showResponsavel = perfil === 'TECH_LEAD' || perfil === 'TV';
+  const participantes = atividade.participantes ?? [];
   const isSyncing = syncingId === atividade.id;
   const isArtiaError = atividade.artiaSyncStatus === 'ERRO';
   const painelDuplaOk =
@@ -162,6 +194,24 @@ export const AtividadeCard: React.FC<AtividadeCardProps> = ({
                   }`}
                 >
                   {atividade.responsavel.nome}
+                </span>
+              )}
+
+              {(atividade.escopo === 'EQUIPE' || participantes.length > 0) && (
+                <span
+                  title={
+                    participantes.length > 0
+                      ? `Alocados: ${participantes.map((p) => p.usuario.nome).join(', ')}`
+                      : 'Atividade de Equipe'
+                  }
+                  className={`inline-flex items-center gap-1 rounded bg-surface-container dark:bg-[#2b2930] text-on-surface-variant dark:text-[#cbc4d2] font-medium ${
+                    tvLarge ? 'px-2 py-0.5 text-xs' : 'px-1.5 py-0.5 text-[10px]'
+                  }`}
+                >
+                  <Users className="h-3 w-3 shrink-0" />
+                  {participantes.length > 0
+                    ? `+${participantes.length} alocado${participantes.length > 1 ? 's' : ''}`
+                    : 'Equipe'}
                 </span>
               )}
             </div>
@@ -286,18 +336,93 @@ export const AtividadeCard: React.FC<AtividadeCardProps> = ({
         </span>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full font-bold ${statusTheme.pillBg} ${statusTheme.pillText} ${
-              tvLarge ? 'px-3.5 py-1 text-sm xl:text-base' : 'px-2.5 py-1 text-xs'
-            }`}
-          >
-            <span
-              className={`rounded-full ${statusTheme.dotColor} ${
-                tvLarge ? 'h-2 w-2' : 'h-1.5 w-1.5'
+          {isArtiaOnly && canChangeArtiaStatus ? (
+            <label
+              title={
+                artiaReadOnly
+                  ? 'Modo somente leitura ativo (ARTIA_READ_ONLY=true)'
+                  : 'Alterar status desta atividade diretamente no Artia'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-full font-bold ${statusTheme.pillBg} ${statusTheme.pillText} px-2.5 py-1 text-xs transition ${
+                artiaReadOnly || isUpdatingStatus ? 'opacity-70' : 'hover:opacity-90'
               }`}
-            />
-            {STATUS_LABELS[atividade.status]}
-          </span>
+            >
+              {isUpdatingStatus ? (
+                <RefreshCw className="h-3 w-3 animate-spin shrink-0" />
+              ) : (
+                <span className={`rounded-full shrink-0 ${statusTheme.dotColor} h-1.5 w-1.5`} />
+              )}
+              <select
+                aria-label={`Alterar status no Artia de ${atividade.titulo}`}
+                value={artiaStatusPresente ? String(atividade.artiaCustomStatusId) : ''}
+                disabled={isUpdatingStatus || artiaReadOnly}
+                onChange={(e) => {
+                  const id = Number(e.target.value);
+                  if (Number.isInteger(id) && id > 0) {
+                    onChangeArtiaStatus?.(atividade, id);
+                  }
+                }}
+                className="bg-transparent font-bold text-current focus:outline-none cursor-pointer disabled:cursor-not-allowed max-w-[185px] truncate [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-[#1d1b20] dark:[&>option]:text-[#e6e0e9]"
+              >
+                {!artiaStatusPresente && (
+                  <option value="" disabled>
+                    {atividade.artiaStatusName || STATUS_LABELS[atividade.status]}
+                  </option>
+                )}
+                {artiaStatuses.map((st) => (
+                  <option key={st.id} value={String(st.id)}>
+                    {st.statusName}
+                    {st.closesActivity ? ' (encerra)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : canChangeLocalStatus ? (
+            <label
+              title={
+                atividade.linkArtia
+                  ? 'Alterar status (reflete automaticamente no Artia)'
+                  : 'Alterar status da atividade'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-full font-bold ${statusTheme.pillBg} ${statusTheme.pillText} px-2.5 py-1 text-xs transition ${
+                isUpdatingStatus ? 'opacity-70' : 'hover:opacity-90'
+              }`}
+            >
+              {isUpdatingStatus ? (
+                <RefreshCw className="h-3 w-3 animate-spin shrink-0" />
+              ) : (
+                <span className={`rounded-full shrink-0 ${statusTheme.dotColor} h-1.5 w-1.5`} />
+              )}
+              <select
+                aria-label={`Alterar status de ${atividade.titulo}`}
+                value={atividade.status}
+                disabled={isUpdatingStatus}
+                onChange={(e) =>
+                  onChangeLocalStatus?.(atividade, e.target.value as StatusAtividade)
+                }
+                className="bg-transparent font-bold text-current focus:outline-none cursor-pointer disabled:cursor-not-allowed max-w-[185px] truncate [&>option]:bg-white [&>option]:text-slate-900 dark:[&>option]:bg-[#1d1b20] dark:[&>option]:text-[#e6e0e9]"
+              >
+                {(Object.keys(STATUS_LABELS) as StatusAtividade[]).map((key) => (
+                  <option key={key} value={key}>
+                    {STATUS_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full font-bold ${statusTheme.pillBg} ${statusTheme.pillText} ${
+                tvLarge ? 'px-3.5 py-1 text-sm xl:text-base' : 'px-2.5 py-1 text-xs'
+              }`}
+            >
+              <span
+                className={`rounded-full ${statusTheme.dotColor} ${
+                  tvLarge ? 'h-2 w-2' : 'h-1.5 w-1.5'
+                }`}
+              />
+              {STATUS_LABELS[atividade.status]}
+            </span>
+          )}
 
           {atividade.ambiente && (
             <span
@@ -364,6 +489,43 @@ export const AtividadeCard: React.FC<AtividadeCardProps> = ({
             </span>
           )}
 
+          {!isArtiaOnly && canChangeArtiaStatus && (
+            <label
+              title={
+                artiaReadOnly
+                  ? 'Modo somente leitura ativo (ARTIA_READ_ONLY=true)'
+                  : 'Definir status exato no Artia'
+              }
+              className="inline-flex items-center gap-1 text-[11px] text-on-surface-variant dark:text-[#cbc4d2]"
+            >
+              <span className="text-outline">Artia:</span>
+              <select
+                aria-label={`Status exato no Artia de ${atividade.titulo}`}
+                value={artiaStatusPresente ? String(atividade.artiaCustomStatusId) : ''}
+                disabled={isUpdatingStatus || artiaReadOnly}
+                onChange={(e) => {
+                  const id = Number(e.target.value);
+                  if (Number.isInteger(id) && id > 0) {
+                    onChangeArtiaStatus?.(atividade, id);
+                  }
+                }}
+                className="bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] rounded px-1.5 py-0.5 text-[11px] font-medium focus:outline-none focus:ring-1 focus:ring-primary/40 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed max-w-[160px] truncate"
+              >
+                {!artiaStatusPresente && (
+                  <option value="" disabled>
+                    {atividade.artiaStatusName || 'Alterar no Artia...'}
+                  </option>
+                )}
+                {artiaStatuses.map((st) => (
+                  <option key={st.id} value={String(st.id)}>
+                    {st.statusName}
+                    {st.closesActivity ? ' (encerra)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           {!isArtiaError &&
             atividade.artiaSyncStatus !== 'NAO_APLICAVEL' && (
               <div className="inline-flex items-center gap-1.5 text-outline dark:text-[#cbc4d2]/75">
@@ -416,10 +578,10 @@ export const AtividadeCard: React.FC<AtividadeCardProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {!isReadOnly && atividade.linkArtia && onLogHours && (
+          {canLogHours && onLogHours && (
             <button
               onClick={() => onLogHours(atividade)}
-              title="Apontar horas no Artia"
+              title="Apontar horas, comentar ou alterar status no Artia"
               className="p-2 rounded-lg hover:bg-surface-container dark:hover:bg-[#2b2930] text-on-surface-variant dark:text-[#cbc4d2] hover:text-primary dark:hover:text-inverse-primary transition cursor-pointer"
             >
               <Clock className="h-4 w-4" />

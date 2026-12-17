@@ -32,6 +32,11 @@ enum Ambiente {
   PRODUCAO
 }
 
+enum EscopoAtividade {
+  INDIVIDUAL
+  EQUIPE
+}
+
 enum StatusSyncArtia {
   NAO_APLICAVEL
   PENDENTE
@@ -62,8 +67,9 @@ model Usuario {
   criadoEm      DateTime @default(now()) @map("criado_em")
   atualizadoEm  DateTime @updatedAt @map("atualizado_em")
 
-  atividadesResponsavel     Atividade[]        @relation("AtividadeResponsavel")
-  atividadesUltimaAlteracao Atividade[]        @relation("AtividadeUltimaAtualizacaoPor")
+  atividadesResponsavel     Atividade[]             @relation("AtividadeResponsavel")
+  atividadesUltimaAlteracao Atividade[]             @relation("AtividadeUltimaAtualizacaoPor")
+  participacoesAtividade    AtividadeParticipante[]
   logs                      AtividadeLog[]
   apontamentosHoras         ApontamentoHoras[]
 
@@ -93,6 +99,7 @@ model Atividade {
   descricao String?         @db.Text
   tipo      TipoAtividade
   status    StatusAtividade @default(ANDAMENTO)
+  escopo    EscopoAtividade @default(INDIVIDUAL)
   ambiente  Ambiente?
 
   linkArtia  String? @map("link_artia") @db.VarChar(500)
@@ -116,31 +123,53 @@ model Atividade {
   criadoEm     DateTime @default(now()) @map("criado_em")
   atualizadoEm DateTime @updatedAt @map("atualizado_em")
 
-  responsavel          Usuario            @relation("AtividadeResponsavel", fields: [responsavelId], references: [id], onDelete: Restrict)
-  ultimaAtualizacaoPor Usuario            @relation("AtividadeUltimaAtualizacaoPor", fields: [ultimaAtualizacaoPorId], references: [id], onDelete: Restrict)
+  responsavel          Usuario                 @relation("AtividadeResponsavel", fields: [responsavelId], references: [id], onDelete: Restrict)
+  ultimaAtualizacaoPor Usuario                 @relation("AtividadeUltimaAtualizacaoPor", fields: [ultimaAtualizacaoPorId], references: [id], onDelete: Restrict)
+  participantes        AtividadeParticipante[]
   logs                 AtividadeLog[]
   apontamentosHoras    ApontamentoHoras[]
 
   @@index([responsavelId])
   @@index([tipo])
   @@index([status])
+  @@index([escopo])
   @@index([ambiente])
   @@index([artiaSyncStatus])
   @@index([ultimaAtualizacaoEm(sort: Desc)])
   @@map("atividades")
 }
 
+model AtividadeParticipante {
+  id          String   @id @default(uuid()) @db.Uuid
+  atividadeId String   @map("atividade_id") @db.Uuid
+  usuarioId   String   @map("usuario_id") @db.Uuid
+  criadoEm    DateTime @default(now()) @map("criado_em")
+
+  atividade Atividade @relation(fields: [atividadeId], references: [id], onDelete: Cascade)
+  usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+
+  @@unique([atividadeId, usuarioId])
+  @@index([usuarioId])
+  @@map("atividade_participantes")
+}
+
 model ApontamentoHoras {
-  id              String          @id @default(uuid()) @db.Uuid
-  atividadeId     String          @map("atividade_id") @db.Uuid
-  usuarioId       String          @map("usuario_id") @db.Uuid
-  horas           Float
-  dataApontamento DateTime        @map("data_apontamento")
-  descricao       String          @db.VarChar(500)
-  artiaSyncStatus StatusSyncArtia @default(PENDENTE) @map("artia_sync_status")
-  artiaLastSyncAt DateTime?       @map("artia_last_sync_at")
-  artiaSyncError  String?         @map("artia_sync_error") @db.Text
-  criadoEm        DateTime        @default(now()) @map("criado_em")
+  id               String          @id @default(uuid()) @db.Uuid
+  atividadeId      String          @map("atividade_id") @db.Uuid
+  usuarioId        String          @map("usuario_id") @db.Uuid
+  horas            Float
+  dataApontamento  DateTime        @map("data_apontamento")
+  horaInicio       String?         @map("hora_inicio") @db.VarChar(5)
+  horaFim          String?         @map("hora_fim") @db.VarChar(5)
+  tipoApontamento  String          @default("Período de Trabalho") @map("tipo_apontamento") @db.VarChar(60)
+  autorizadoPor    String?         @map("autorizado_por") @db.VarChar(120)
+  justificativa    String?         @db.VarChar(500)
+  descricao        String          @db.VarChar(500)
+  artiaTimeEntryId String?         @map("artia_time_entry_id") @db.VarChar(60)
+  artiaSyncStatus  StatusSyncArtia @default(PENDENTE) @map("artia_sync_status")
+  artiaLastSyncAt  DateTime?       @map("artia_last_sync_at")
+  artiaSyncError   String?         @map("artia_sync_error") @db.Text
+  criadoEm         DateTime        @default(now()) @map("criado_em")
 
   atividade Atividade @relation(fields: [atividadeId], references: [id], onDelete: Cascade)
   usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Restrict)

@@ -14,6 +14,8 @@ export type StatusAtividade =
 
 export type Ambiente = 'VALIDACAO' | 'PRODUCAO';
 
+export type EscopoAtividade = 'INDIVIDUAL' | 'EQUIPE';
+
 export type StatusSyncArtia =
   | 'NAO_APLICAVEL'
   | 'PENDENTE'
@@ -45,12 +47,23 @@ export interface ApontamentoHoras {
   usuarioId: string;
   horas: number;
   dataApontamento: string;
+  horaInicio?: string | null;
+  horaFim?: string | null;
+  tipoApontamento?: string;
+  autorizadoPor?: string | null;
+  justificativa?: string | null;
   descricao: string;
+  artiaTimeEntryId?: string | null;
   artiaSyncStatus: StatusSyncArtia;
   artiaLastSyncAt: string | null;
   artiaSyncError: string | null;
   criadoEm: string;
   usuario: Pick<Usuario, 'id' | 'nome' | 'perfil' | 'fotoPerfilUrl'>;
+}
+
+export interface AtividadeParticipante {
+  usuarioId: string;
+  usuario: Usuario;
 }
 
 export interface Atividade {
@@ -59,6 +72,7 @@ export interface Atividade {
   descricao: string | null;
   tipo: TipoAtividade;
   status: StatusAtividade;
+  escopo?: EscopoAtividade;
   ambiente: Ambiente | null;
   linkArtia: string | null;
   linkGlpi: string | null;
@@ -68,6 +82,9 @@ export interface Atividade {
   artiaSyncStatus: StatusSyncArtia;
   artiaLastSyncAt: string | null;
   artiaSyncError: string | null;
+  artiaFolderId?: number | null;
+  artiaCustomStatusId?: number | null;
+  artiaStatusName?: string | null;
   responsavelId: string;
   ultimaAtualizacaoPorId: string;
   ultimaAtualizacaoEm: string;
@@ -75,6 +92,57 @@ export interface Atividade {
   atualizadoEm: string;
   responsavel: Usuario;
   ultimaAtualizacaoPor: Usuario;
+  participantes?: AtividadeParticipante[];
+}
+
+export interface ArtiaUserMatch {
+  userId: number;
+  name: string;
+  email: string | null;
+  role: string | null;
+}
+
+export interface ArtiaCustomFieldDef {
+  id: string;
+  hash: string;
+  tableLabel: string;
+  format: string;
+  required: boolean;
+  multiple: boolean;
+  options: string[] | null;
+}
+
+export interface ArtiaCustomStatusDef {
+  id: number;
+  statusName: string;
+  closesActivity: boolean;
+}
+
+export interface ArtiaContextResult {
+  accountId: number;
+  readOnly: boolean;
+  artiaUser: ArtiaUserMatch | null;
+  customStatuses: ArtiaCustomStatusDef[];
+  timeEntryFields: ArtiaCustomFieldDef[];
+  atividades: ArtiaPendingActivity[];
+}
+
+export interface ArtiaFolderSummary {
+  id: number;
+  name: string;
+  path: string;
+}
+
+export interface ArtiaLiveTimeEntry {
+  id: string;
+  activityId: number;
+  dateAt: string;
+  startTime: string | null;
+  endTime: string | null;
+  duration: number;
+  observation: string;
+  registeredByName: string | null;
+  status: string | null;
 }
 
 export interface ArtiaPendingActivity {
@@ -84,6 +152,7 @@ export interface ArtiaPendingActivity {
   pasta: string | null;
   titulo: string;
   statusArtia: string;
+  customStatusId?: number | null;
   percentualConcluido: number;
   esforcoEstimado: number | null;
   esforcoReal: number | null;
@@ -182,6 +251,11 @@ export const STATUS_LABELS: Record<StatusAtividade, string> = {
 export const AMBIENTE_LABELS: Record<Ambiente, string> = {
   VALIDACAO: 'Validação',
   PRODUCAO: 'Produção',
+};
+
+export const ESCOPO_LABELS: Record<EscopoAtividade, string> = {
+  INDIVIDUAL: 'Individual',
+  EQUIPE: 'Equipe / Alocada',
 };
 
 export const ACAO_LOG_LABELS: Record<AcaoLog, string> = {

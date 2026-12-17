@@ -1,5 +1,8 @@
 import {
   ApontamentoHoras,
+  ArtiaContextResult,
+  ArtiaFolderSummary,
+  ArtiaLiveTimeEntry,
   ArtiaPendingActivity,
   ArtiaSprintHoursResult,
   ArtiaTeamListResult,
@@ -7,6 +10,20 @@ import {
   AtividadeLog,
   Usuario,
 } from './types';
+
+export interface ApontamentoPayload {
+  dataApontamento: string;
+  horaInicio?: string | null;
+  horaFim?: string | null;
+  horas?: number;
+  descricao: string;
+  tipoApontamento: string;
+  autorizadoPor?: string | null;
+  justificativa?: string | null;
+  comentarioAtividade?: string | null;
+  customStatusId?: number | null;
+  folderId?: number | null;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -91,13 +108,11 @@ export const api = {
       `/api/atividades/${atividadeId}/apontamentos`
     ),
 
-  criarApontamentoHoras: (
-    atividadeId: string,
-    payload: { horas: number; dataApontamento: string; descricao: string }
-  ) =>
+  criarApontamentoHoras: (atividadeId: string, payload: ApontamentoPayload) =>
     request<{
       sucessoArtia: boolean;
       erroArtia?: string;
+      avisos?: string[];
       apontamento: ApontamentoHoras;
     }>(`/api/atividades/${atividadeId}/apontamentos`, {
       method: 'POST',
@@ -131,7 +146,11 @@ export const api = {
     }),
 
   atualizarAtividade: (id: string, payload: Record<string, unknown>) =>
-    request<{ atividade: Atividade }>(`/api/atividades/${id}`, {
+    request<{
+      atividade: Atividade;
+      artiaStatusAtualizado?: string | null;
+      avisoArtia?: string | null;
+    }>(`/api/atividades/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
@@ -155,6 +174,64 @@ export const api = {
   },
 
   listarUsuarios: () => request<{ usuarios: Usuario[] }>('/api/usuarios'),
+
+  obterContextoArtia: (forceRefresh = false) =>
+    request<ArtiaContextResult>(
+      `/api/artia/contexto${forceRefresh ? '?refresh=1' : ''}`
+    ),
+
+  listarPastasArtia: (busca = '') => {
+    const qs = busca.trim() ? `?busca=${encodeURIComponent(busca.trim())}` : '';
+    return request<{ pastas: ArtiaFolderSummary[] }>(`/api/artia/pastas${qs}`);
+  },
+
+  listarApontamentosArtia: (artiaActivityId: string) =>
+    request<{ apontamentos: ArtiaLiveTimeEntry[] }>(
+      `/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/apontamentos`
+    ),
+
+  apontarHorasDiretoArtia: (
+    artiaActivityId: string,
+    payload: ApontamentoPayload
+  ) =>
+    request<{
+      sucessoArtia: boolean;
+      artiaTimeEntryId: string | null;
+      commentId: string | null;
+      statusAtualizado: string | null;
+      avisos: string[];
+    }>(`/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/apontamentos`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  comentarAtividadeArtia: (artiaActivityId: string, comentario: string) =>
+    request<{ sucesso: boolean; commentId: string | null }>(
+      `/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/comentarios`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ comentario }),
+      }
+    ),
+
+  alterarStatusAtividadeArtia: (
+    artiaActivityId: string,
+    payload: { customStatusId: number; folderId?: number | null }
+  ) =>
+    request<{
+      sucesso: boolean;
+      statusName: string;
+      closesActivity: boolean;
+      atividadeLocalId?: string | null;
+      atividadeLocalStatus?: string | null;
+      aviso?: string | null;
+    }>(
+      `/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
 
   listarPendentesArtia: (usuarioId?: string) => {
     const qs = usuarioId ? `?usuarioId=${encodeURIComponent(usuarioId)}` : '';

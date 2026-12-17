@@ -11,6 +11,7 @@ import logsRoutes from './routes/logs.routes';
 import usuariosRoutes from './routes/usuarios.routes';
 import artiaRoutes from './routes/artia.routes';
 import { authenticate, requireRole } from './middleware/auth';
+import { addRealtimeClient } from './lib/realtime';
 import { Perfil } from '@prisma/client';
 import { getArtiaConfigStatus } from './services/artia.service';
 import { getGlpiConfigStatus } from './services/glpi.service';
@@ -60,6 +61,10 @@ export function createApp() {
       });
     }
   );
+
+  app.get('/api/events', authenticate, (req, res) => {
+    addRealtimeClient(req, res);
+  });
 
   app.use('/api/auth', authRoutes);
   app.use('/api/atividades', atividadesRoutes);

@@ -1,10 +1,21 @@
-import React, { useState } from 'react';
-import { X, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  AlertTriangle,
+  CheckCircle2,
+  FolderPlus,
+  Info,
+  User,
+  Users,
+} from 'lucide-react';
 import { api, ApiError } from '../api';
 import {
   Ambiente,
   AMBIENTE_LABELS,
+  ArtiaCustomStatusDef,
+  ArtiaFolderSummary,
   Atividade,
+  EscopoAtividade,
   STATUS_LABELS,
   StatusAtividade,
   TIPO_LABELS,
@@ -16,19 +27,35 @@ interface AtividadeFormModalProps {
   atividade?: Atividade | null;
   usuarioAtual: Usuario;
   equipe: Usuario[];
+  artiaReadOnly?: boolean;
+  artiaCustomStatuses?: ArtiaCustomStatusDef[];
   onClose: () => void;
-  onSaved: (atividade: Atividade) => void;
+  onSaved: (
+    atividade: Atividade,
+    extras?: { artiaStatusAtualizado?: string | null; avisoArtia?: string | null }
+  ) => void;
 }
 
 export const AtividadeFormModal: React.FC<AtividadeFormModalProps> = ({
   atividade,
   usuarioAtual,
   equipe,
+  artiaReadOnly = true,
+  artiaCustomStatuses = [],
   onClose,
   onSaved,
 }) => {
   const isEditing = Boolean(atividade);
+  const isTechLead = usuarioAtual.perfil === 'TECH_LEAD';
+  const membrosAlocaveis = equipe.filter((u) => u.perfil !== 'TV');
 
+  const [escopo, setEscopo] = useState<EscopoAtividade>(
+    atividade?.escopo ??
+      ((atividade?.participantes?.length ?? 0) > 0 ||
+      (isTechLead && atividade && atividade.responsavelId !== usuarioAtual.id)
+        ? 'EQUIPE'
+        : 'INDIVIDUAL')
+  );
   const [tipo, setTipo] = useState<TipoAtividade>(
     atividade?.tipo ?? 'PROJETO'
   );
@@ -52,9 +79,35 @@ export const AtividadeFormModal: React.FC<AtividadeFormModalProps> = ({
   const [responsavelId, setResponsavelId] = useState(
     atividade?.responsavelId ?? usuarioAtual.id
   );
+  const [participantesIds, setParticipantesIds] = useState<string[]>(
+    (atividade?.participantes ?? []).map((p) => p.usuarioId)
+  );
+
+  // Criação opcional direta no Artia (somente TECH_LEAD)
+  const [criarNoArtia, setCriarNoArtia] = useState(false);
+  const [artiaFolderId, setArtiaFolderId] = useState('');
+  const [artiaCustomStatusId, setArtiaCustomStatusId] = useState('');
+  const [pastasArtia, setPastasArtia] = useState<ArtiaFolderSummary[]>([]);
+  const [loadingPastas, setLoadingPastas] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isTechLead || !criarNoArtia || pastasArtia.length > 0) return;
+    setLoadingPastas(true);
+    api
+      .listarPastasArtia()
+      .then((res) => setPastasArtia(res.pastas))
+      .catch(() => setPastasArtia([]))
+      .finally(() => setLoadingPastas(false));
+  }, [isTechLead, criarNoArtia, pastasArtia.length]);
+
+  function toggleParticipante(id: string) {
+    setParticipantesIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
 
   const precisaAmbiente = tipo === 'PROJETO' || tipo === 'PAINEL';
   const precisaArtia =
@@ -91,7 +144,7 @@ export const AtividadeFormModal: React.FC<AtividadeFormModalProps> = ({
     }
 
     const urlErrors = [
-      precisaArtia ? validarHttps(linkArtia, 'Link do Artia') : null,
+      precisaArtia && !criarNoArtia ? validarHttps(linkArtia, 'Link do Artia') : null,
       validarHttps(linkGlpi, 'Link do GLPI'),
       precisaCommit ? validarHttps(linkCommit, 'Link do Commit') : null,
     ].filter(Boolean);
@@ -101,30 +154,57 @@ export const AtividadeFormModal: React.FC<AtividadeFormModalProps> = ({
       return;
     }
 
+    if (isTechLead && !isEditing && criarNoArtia && !artiaFolderId) {
+      setErro('Selecione a pasta/projeto do Artia para criar a atividade lá.');
+      return;
+    }
+
     setSaving(true);
     try {
+      const escopoFinal: EscopoAtividade = isTechLead ? escopo : 'INDIVIDUAL';
+      const criandoNoArtiaAgora = isTechLead && !isEditing && criarNoArtia;
       const payload: Record<string, unknown> = {
         titulo: titulo.trim(),
         descricao: descricao.trim() || null,
         tipo,
         status,
+        escopo: escopoFinal,
         ambiente: precisaAmbiente ? ambiente : null,
-        linkArtia: precisaArtia ? linkArtia.trim() || null : null,
+        linkArtia: precisaArtia && !criandoNoArtiaAgora ? linkArtia.trim() || null : null,
         linkGlpi: linkGlpi.trim() || null,
         linkCommit: precisaCommit ? linkCommit.trim() || null : null,
         syncArtiaAtualizado: precisaSyncDupla ? syncArtiaAtualizado : false,
         syncGlpiAtualizado: precisaSyncDupla ? syncGlpiAtualizado : false,
       };
 
-      if (usuarioAtual.perfil === 'TECH_LEAD') {
-        payload.responsavelId = responsavelId;
+      if (isTechLead) {
+        payload.responsavelId =
+          escopoFinal === 'EQUIPE' ? responsavelId : usuarioAtual.id;
+        payload.participantesIds =
+          escopoFinal === 'EQUIPE'
+            ? participantesIds.filter((pid) => pid !== payload.responsavelId)
+            : [];
       }
 
-      const res = isEditing
-        ? await api.atualizarAtividade(atividade!.id, payload)
-        : await api.criarAtividade(payload);
+      if (criandoNoArtiaAgora) {
+        payload.criarNoArtia = true;
+        payload.artiaFolderId = Number(artiaFolderId);
+      }
 
-      onSaved(res.atividade);
+      if (isEditing && artiaCustomStatusId) {
+        payload.artiaCustomStatusId = Number(artiaCustomStatusId);
+      }
+
+      if (isEditing) {
+        const res = await api.atualizarAtividade(atividade!.id, payload);
+        onSaved(res.atividade, {
+          artiaStatusAtualizado: res.artiaStatusAtualizado,
+          avisoArtia: res.avisoArtia,
+        });
+      } else {
+        const res = await api.criarAtividade(payload);
+        onSaved(res.atividade);
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setErro(err.message);
@@ -166,6 +246,67 @@ export const AtividadeFormModal: React.FC<AtividadeFormModalProps> = ({
               <span>{erro}</span>
             </div>
           )}
+
+          {/* Escopo: Individual vs Alocação de Equipe (Tech Lead) */}
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Modo de alocação *
+            </label>
+            {isTechLead ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEscopo('INDIVIDUAL');
+                    setResponsavelId(usuarioAtual.id);
+                    setParticipantesIds([]);
+                  }}
+                  className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition cursor-pointer ${
+                    escopo === 'INDIVIDUAL'
+                      ? 'bg-primary/10 dark:bg-primary/25 border-primary dark:border-inverse-primary'
+                      : 'bg-surface-container-low dark:bg-[#211f26] border-outline-variant/40 dark:border-[#494551] hover:bg-surface-container dark:hover:bg-[#2b2930]'
+                  }`}
+                >
+                  <User className="h-4 w-4 mt-0.5 text-primary dark:text-inverse-primary shrink-0" />
+                  <div>
+                    <div className="text-xs font-bold text-on-surface dark:text-[#e6e0e9]">
+                      Atividade Individual
+                    </div>
+                    <div className="text-[11px] text-outline">
+                      Criada diretamente para você mesmo.
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setEscopo('EQUIPE')}
+                  className={`flex items-start gap-2.5 p-3 rounded-xl border text-left transition cursor-pointer ${
+                    escopo === 'EQUIPE'
+                      ? 'bg-primary/10 dark:bg-primary/25 border-primary dark:border-inverse-primary'
+                      : 'bg-surface-container-low dark:bg-[#211f26] border-outline-variant/40 dark:border-[#494551] hover:bg-surface-container dark:hover:bg-[#2b2930]'
+                  }`}
+                >
+                  <Users className="h-4 w-4 mt-0.5 text-primary dark:text-inverse-primary shrink-0" />
+                  <div>
+                    <div className="text-xs font-bold text-on-surface dark:text-[#e6e0e9]">
+                      Alocar para Equipe (Líder)
+                    </div>
+                    <div className="text-[11px] text-outline">
+                      Defina responsável principal e participantes alocados.
+                    </div>
+                  </div>
+                </button>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-low dark:bg-[#211f26] border border-outline-variant/40 dark:border-[#494551] text-xs text-on-surface-variant dark:text-[#cbc4d2]">
+                <User className="h-3.5 w-3.5 text-primary dark:text-inverse-primary" />
+                <span>
+                  <strong>Individual</strong> — atribuída automaticamente a {usuarioAtual.nome}
+                </span>
+              </div>
+            )}
+          </div>
 
           {/* Tipo de atividade */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -248,44 +389,86 @@ export const AtividadeFormModal: React.FC<AtividadeFormModalProps> = ({
             />
           </div>
 
-          {/* Ambiente (PROJETO e PAINEL) + Responsável (TECH_LEAD) */}
-          {(precisaAmbiente || usuarioAtual.perfil === 'TECH_LEAD') && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {precisaAmbiente && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    Ambiente *
-                  </label>
-                  <select
-                    value={ambiente}
-                    onChange={(e) => setAmbiente(e.target.value as Ambiente)}
-                    className={inputClass}
-                  >
-                    {(Object.keys(AMBIENTE_LABELS) as Ambiente[]).map((key) => (
-                      <option key={key} value={key}>
-                        {AMBIENTE_LABELS[key]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+          {/* Ambiente (PROJETO e PAINEL) + Responsável e Participantes Alocados (TECH_LEAD em EQUIPE) */}
+          {(precisaAmbiente || (isTechLead && escopo === 'EQUIPE')) && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {precisaAmbiente && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Ambiente *
+                    </label>
+                    <select
+                      value={ambiente}
+                      onChange={(e) => setAmbiente(e.target.value as Ambiente)}
+                      className={inputClass}
+                    >
+                      {(Object.keys(AMBIENTE_LABELS) as Ambiente[]).map((key) => (
+                        <option key={key} value={key}>
+                          {AMBIENTE_LABELS[key]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
-              {usuarioAtual.perfil === 'TECH_LEAD' && equipe.length > 0 && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    Responsável
-                  </label>
-                  <select
-                    value={responsavelId}
-                    onChange={(e) => setResponsavelId(e.target.value)}
-                    className={inputClass}
-                  >
-                    {equipe.map((membro) => (
-                      <option key={membro.id} value={membro.id}>
-                        {membro.nome}
-                      </option>
-                    ))}
-                  </select>
+                {isTechLead && escopo === 'EQUIPE' && membrosAlocaveis.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Responsável principal *
+                    </label>
+                    <select
+                      value={responsavelId}
+                      onChange={(e) => {
+                        const novoResp = e.target.value;
+                        setResponsavelId(novoResp);
+                        setParticipantesIds((prev) => prev.filter((pid) => pid !== novoResp));
+                      }}
+                      className={inputClass}
+                    >
+                      {membrosAlocaveis.map((membro) => (
+                        <option key={membro.id} value={membro.id}>
+                          {membro.nome} ({membro.perfil === 'TECH_LEAD' ? 'Tech Lead' : 'Colaborador'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {isTechLead && escopo === 'EQUIPE' && membrosAlocaveis.length > 1 && (
+                <div className="rounded-xl border border-outline-variant/40 dark:border-[#494551]/70 bg-surface-container-low/60 dark:bg-[#242229] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-on-surface dark:text-[#e6e0e9] inline-flex items-center gap-1.5">
+                      <Users className="h-3.5 w-3.5 text-primary dark:text-inverse-primary" />
+                      Participantes alocados adicionais (opcional)
+                    </span>
+                    <span className="text-[11px] text-outline">
+                      {participantesIds.length} selecionado(s)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {membrosAlocaveis
+                      .filter((m) => m.id !== responsavelId)
+                      .map((m) => {
+                        const selected = participantesIds.includes(m.id);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => toggleParticipante(m.id)}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                              selected
+                                ? 'bg-primary text-on-primary border-primary'
+                                : 'bg-surface-container-lowest dark:bg-[#1d1b20] text-on-surface dark:text-[#e6e0e9] border-outline-variant/50 dark:border-[#494551] hover:bg-surface-container dark:hover:bg-[#2b2930]'
+                            }`}
+                          >
+                            {selected ? '✓ ' : '+ '}
+                            {m.nome}
+                          </button>
+                        );
+                      })}
+                  </div>
                 </div>
               )}
             </div>
@@ -307,20 +490,93 @@ export const AtividadeFormModal: React.FC<AtividadeFormModalProps> = ({
             </div>
 
             {precisaArtia && (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Link do Artia (https://)
-                </label>
-                <input
-                  type="url"
-                  value={linkArtia}
-                  onChange={(e) => setLinkArtia(e.target.value)}
-                  placeholder="https://app.artia.com/a/.../activities/..."
-                  className={inputClass}
-                />
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Ao salvar com Link do Artia, o backend dispara a sincronização automática.
-                </p>
+              <div className="space-y-2">
+                {isTechLead && !isEditing && (
+                  <label className="flex items-center gap-2 text-xs font-medium text-on-surface dark:text-[#e6e0e9] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={criarNoArtia}
+                      disabled={artiaReadOnly}
+                      onChange={(e) => setCriarNoArtia(e.target.checked)}
+                      className="h-4 w-4 rounded text-primary focus:ring-primary disabled:opacity-50"
+                    />
+                    <FolderPlus className="h-3.5 w-3.5 text-primary dark:text-inverse-primary" />
+                    <span>
+                      Criar também no Artia (com responsável e alocados)
+                      {artiaReadOnly && (
+                        <span className="text-outline font-normal">
+                          {' '}
+                          — desabilitado em ARTIA_READ_ONLY=true
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                )}
+
+                {isTechLead && !isEditing && criarNoArtia ? (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Pasta / Sprint no Artia *
+                    </label>
+                    <select
+                      value={artiaFolderId}
+                      onChange={(e) => setArtiaFolderId(e.target.value)}
+                      className={inputClass}
+                      disabled={loadingPastas}
+                    >
+                      <option value="">
+                        {loadingPastas
+                          ? 'Carregando pastas do Artia...'
+                          : 'Selecione a pasta/projeto no Artia'}
+                      </option>
+                      {pastasArtia.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.path}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                        Link do Artia (https://)
+                      </label>
+                      <input
+                        type="url"
+                        value={linkArtia}
+                        onChange={(e) => setLinkArtia(e.target.value)}
+                        placeholder="https://app.artia.com/a/.../activities/..."
+                        className={inputClass}
+                      />
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        Ao alterar o status com Link do Artia preenchido, o backend reflete o status automaticamente no Artia (quando ARTIA_READ_ONLY=false).
+                      </p>
+                    </div>
+
+                    {isEditing && linkArtia.trim() && artiaCustomStatuses.length > 0 && (
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                          Status exato no Artia (opcional — ou mapeamento automático)
+                        </label>
+                        <select
+                          value={artiaCustomStatusId}
+                          disabled={artiaReadOnly}
+                          onChange={(e) => setArtiaCustomStatusId(e.target.value)}
+                          className={inputClass}
+                        >
+                          <option value="">Mapear automaticamente pelo status acima</option>
+                          {artiaCustomStatuses.map((st) => (
+                            <option key={st.id} value={String(st.id)}>
+                              {st.statusName}
+                              {st.closesActivity ? ' (encerra)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

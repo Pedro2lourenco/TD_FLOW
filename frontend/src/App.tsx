@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
   Pause,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Server,
@@ -24,6 +26,7 @@ import { api, ApiError } from './api';
 import { useTheme } from './hooks/useTheme';
 import { useTvAutoScroll } from './hooks/useTvAutoScroll';
 import {
+  ArtiaContextResult,
   ArtiaPendingActivity,
   ArtiaTeamMember,
   Atividade,
@@ -70,8 +73,8 @@ const TV_COLLAB_SECONDS = 30; // 30 segundos por colaborador
 const TV_POLL_INTERVAL_MS = 15000; // Atualização automática em segundo plano (15s)
 
 function mapArtiaStatus(statusArtia: string): StatusAtividade {
-  if (/valida/i.test(statusArtia)) return 'PROCESSO_VALIDACAO';
-  if (/andamento|execu|desenvolv/i.test(statusArtia)) return 'ANDAMENTO';
+  if (/valida|homolog|teste/i.test(statusArtia)) return 'PROCESSO_VALIDACAO';
+  if (/andamento|execu|desenvolv|build/i.test(statusArtia)) return 'ANDAMENTO';
   if (/conclu/i.test(statusArtia)) return 'CONCLUIDO';
   return 'ESPERA';
 }
@@ -117,6 +120,9 @@ function artiaItemParaAtividade(
     artiaSyncStatus: 'SINCRONIZADO',
     artiaLastSyncAt: atualizadoEm,
     artiaSyncError: null,
+    artiaFolderId: item.folderId,
+    artiaCustomStatusId: item.customStatusId ?? null,
+    artiaStatusName: item.statusArtia,
     responsavelId: resp.id,
     ultimaAtualizacaoPorId: resp.id,
     ultimaAtualizacaoEm: atualizadoEm,
@@ -139,6 +145,8 @@ export function App() {
   const [equipe, setEquipe] = useState<Usuario[]>([]);
   const [artiaEquipe, setArtiaEquipe] = useState<ArtiaTeamMember[]>([]);
   const [artiaAtividades, setArtiaAtividades] = useState<Atividade[]>([]);
+  const [artiaContexto, setArtiaContexto] = useState<ArtiaContextResult | null>(null);
+  const [realtimeOnline, setRealtimeOnline] = useState(false);
   const [artiaMembrosPorAtividade, setArtiaMembrosPorAtividade] = useState<
     Record<string, string[]>
   >({});
@@ -167,6 +175,7 @@ export function App() {
   const [modalImportArtiaAberto, setModalImportArtiaAberto] = useState(false);
   const [atividadeHorasAlvo, setAtividadeHorasAlvo] = useState<Atividade | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(
     null
   );
@@ -291,48 +300,125 @@ export function App() {
     }
   }, [usuario, canViewAll]);
 
-  const carregarArtia = useCallback(async () => {
-    if (!usuario) return;
-    try {
-      if (canViewAll) {
-        const res = await api.listarEquipeArtia(false);
-        setArtiaEquipe(res.membros);
-        const mapaMembros: Record<string, string[]> = {};
-        for (const m of res.membros) {
-          const memberId = `artia-user:${m.nome}`;
-          for (const a of m.atividades) {
-            const key = `artia:${a.artiaActivityId}`;
-            (mapaMembros[key] ??= []).push(memberId);
+  const carregarArtia = useCallback(
+    async (forceRefresh = false) => {
+      if (!usuario) return;
+      try {
+        const contextoPromise = api
+          .obterContextoArtia(forceRefresh)
+          .then((ctx) => {
+            setArtiaContexto(ctx);
+            return ctx;
+          })
+          .catch(() => null);
+
+        if (canViewAll) {
+          const [res] = await Promise.all([
+            api.listarEquipeArtia(forceRefresh),
+            contextoPromise,
+          ]);
+          setArtiaEquipe(res.membros);
+          const mapaMembros: Record<string, string[]> = {};
+          for (const m of res.membros) {
+            const memberId = `artia-user:${m.nome}`;
+            for (const a of m.atividades) {
+              const key = `artia:${a.artiaActivityId}`;
+              (mapaMembros[key] ??= []).push(memberId);
+            }
+          }
+          setArtiaMembrosPorAtividade(mapaMembros);
+          setArtiaAtividades(
+            res.atividadesGerais.map((a) =>
+              artiaItemParaAtividade(a, 'Equipe', 'COLABORADOR', res.atualizadoEm)
+            )
+          );
+        } else {
+          const ctx = await contextoPromise;
+          const agora = new Date().toISOString();
+          setArtiaEquipe([]);
+          setArtiaMembrosPorAtividade({});
+          if (ctx) {
+            setArtiaAtividades(
+              ctx.atividades.map((a) =>
+                artiaItemParaAtividade(a, usuario.nome, usuario.perfil, agora)
+              )
+            );
+          } else {
+            const res = await api.listarPendentesArtia();
+            setArtiaAtividades(
+              res.atividades.map((a) =>
+                artiaItemParaAtividade(a, usuario.nome, usuario.perfil, agora)
+              )
+            );
           }
         }
-        setArtiaMembrosPorAtividade(mapaMembros);
-        setArtiaAtividades(
-          res.atividadesGerais.map((a) =>
-            artiaItemParaAtividade(a, 'Equipe', 'COLABORADOR', res.atualizadoEm)
-          )
-        );
-      } else {
-        const res = await api.listarPendentesArtia();
-        const agora = new Date().toISOString();
-        setArtiaEquipe([]);
-        setArtiaMembrosPorAtividade({});
-        setArtiaAtividades(
-          res.atividades.map((a) =>
-            artiaItemParaAtividade(a, usuario.nome, usuario.perfil, agora)
-          )
-        );
+      } catch {
+        // Falha temporária no Artia não bloqueia o painel principal
       }
-    } catch {
-      // Falha temporária no Artia não bloqueia o painel principal
-    }
-  }, [usuario, canViewAll]);
+    },
+    [usuario, canViewAll]
+  );
 
+  const carregarAtividadesRef = useRef(carregarAtividades);
+  const carregarArtiaRef = useRef(carregarArtia);
+  useEffect(() => {
+    carregarAtividadesRef.current = carregarAtividades;
+  }, [carregarAtividades]);
+  useEffect(() => {
+    carregarArtiaRef.current = carregarArtia;
+  }, [carregarArtia]);
+
+  // Busca local (Neon) reage aos filtros; Artia e Equipe só recarregam ao trocar usuário/perfil ou em eventos reais
   useEffect(() => {
     if (!usuario) return;
     carregarAtividades(false);
+  }, [usuario, carregarAtividades]);
+
+  useEffect(() => {
+    if (!usuario) return;
     carregarEquipe();
-    carregarArtia();
-  }, [usuario, carregarAtividades, carregarEquipe, carregarArtia]);
+    carregarArtia(false);
+  }, [usuario?.id, canViewAll, carregarEquipe, carregarArtia]);
+
+  // Atualização em tempo real via Server-Sent Events (/api/events) — conexão estável por sessão
+  useEffect(() => {
+    if (!usuario?.id || typeof EventSource === 'undefined') {
+      setRealtimeOnline(false);
+      return;
+    }
+
+    let debounceTimer: number | null = null;
+    const scheduleRefresh = (refreshArtia: boolean) => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        carregarAtividadesRef.current(true);
+        if (refreshArtia) carregarArtiaRef.current(true);
+      }, 300);
+    };
+
+    const es = new EventSource('/api/events', { withCredentials: true });
+    es.addEventListener('connected', () => setRealtimeOnline(true));
+    es.onopen = () => setRealtimeOnline(true);
+    es.onerror = () => setRealtimeOnline(false);
+    es.addEventListener('atividade_atualizada', () => scheduleRefresh(false));
+    es.addEventListener('apontamento_criado', () => scheduleRefresh(true));
+    es.addEventListener('artia_atualizado', () => scheduleRefresh(true));
+
+    const handleFocus = () => {
+      if (document.visibilityState === 'visible') {
+        carregarAtividadesRef.current(true);
+        carregarArtiaRef.current(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleFocus);
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      document.removeEventListener('visibilitychange', handleFocus);
+      es.close();
+      setRealtimeOnline(false);
+    };
+  }, [usuario?.id]);
 
   // Polling contínuo em segundo plano no Modo TV (sem exigir F5)
   useEffect(() => {
@@ -383,6 +469,8 @@ export function App() {
     setEquipe([]);
     setArtiaEquipe([]);
     setArtiaAtividades([]);
+    setArtiaContexto(null);
+    setRealtimeOnline(false);
     setArtiaMembrosPorAtividade({});
     setTvMode(false);
     setTvAutoPlay(false);
@@ -443,15 +531,109 @@ export function App() {
     }
   }
 
-  function handleSaved(salva: Atividade) {
+  async function handleChangeArtiaStatus(
+    atividade: Atividade,
+    customStatusId: number
+  ) {
+    const artiaId = atividade.id.startsWith('artia:')
+      ? atividade.id.replace(/^artia:/, '')
+      : extrairArtiaIdDeLink(atividade.linkArtia);
+    if (!artiaId) return;
+
+    setUpdatingStatusId(atividade.id);
+    setFeedback(null);
+    try {
+      const res = await api.alterarStatusAtividadeArtia(artiaId, {
+        customStatusId,
+        folderId: atividade.artiaFolderId ?? null,
+      });
+      await Promise.all([carregarAtividades(true), carregarArtia(true)]);
+      setFeedback({
+        tipo: 'ok',
+        texto: res.aviso
+          ? `Status de "${atividade.titulo}" atualizado no Artia para "${res.statusName}". ${res.aviso}`
+          : `Status de "${atividade.titulo}" atualizado no Artia para "${res.statusName}".`,
+      });
+    } catch (err) {
+      setFeedback({
+        tipo: 'erro',
+        texto:
+          err instanceof ApiError
+            ? `Não foi possível alterar o status no Artia: ${err.message}`
+            : 'Não foi possível alterar o status no Artia.',
+      });
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  }
+
+  async function handleChangeLocalStatus(
+    atividade: Atividade,
+    novoStatus: StatusAtividade
+  ) {
+    if (novoStatus === atividade.status) return;
+    setUpdatingStatusId(atividade.id);
+    setFeedback(null);
+    try {
+      const res = await api.atualizarAtividade(atividade.id, { status: novoStatus });
+      await Promise.all([
+        carregarAtividades(true),
+        atividade.linkArtia ? carregarArtia(true) : Promise.resolve(),
+      ]);
+      if (res.avisoArtia) {
+        setFeedback({
+          tipo: 'erro',
+          texto: `Status salvo no FlowSync (${STATUS_LABELS[novoStatus]}), mas houve aviso no Artia: ${res.avisoArtia}`,
+        });
+      } else if (res.artiaStatusAtualizado) {
+        setFeedback({
+          tipo: 'ok',
+          texto: `Status de "${atividade.titulo}" alterado para ${STATUS_LABELS[novoStatus]} e refletido no Artia (${res.artiaStatusAtualizado}).`,
+        });
+      } else {
+        setFeedback({
+          tipo: 'ok',
+          texto: `Status de "${atividade.titulo}" alterado para ${STATUS_LABELS[novoStatus]}.`,
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        tipo: 'erro',
+        texto:
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível alterar o status da atividade.',
+      });
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  }
+
+  function handleSaved(
+    salva: Atividade,
+    extras?: { artiaStatusAtualizado?: string | null; avisoArtia?: string | null }
+  ) {
     setModalAberto(false);
     setAtividadeEditando(null);
     carregarAtividades(true);
-    if (salva.artiaSyncStatus === 'ERRO') {
+    if (salva.linkArtia) {
+      carregarArtia(true);
+    }
+    if (extras?.avisoArtia) {
+      setFeedback({
+        tipo: 'erro',
+        texto: `Atividade "${salva.titulo}" salva localmente, mas com aviso no Artia: ${extras.avisoArtia}`,
+      });
+    } else if (salva.artiaSyncStatus === 'ERRO') {
       setFeedback({
         tipo: 'erro',
         texto:
           'Atividade salva localmente, mas a sincronização automática com o Artia falhou. Use "Sincronizar" para reenviar.',
+      });
+    } else if (extras?.artiaStatusAtualizado) {
+      setFeedback({
+        tipo: 'ok',
+        texto: `Atividade "${salva.titulo}" salva e status refletido no Artia (${extras.artiaStatusAtualizado}).`,
       });
     } else {
       setFeedback({
@@ -513,8 +695,23 @@ export function App() {
   });
 
   // Mescla atividades do Neon com as pendentes do Artia (somente leitura, sem duplicar por ID Artia)
+  const artiaPorId = new Map(
+    artiaAtividades.map((a) => [a.id.replace(/^artia:/, ''), a])
+  );
+  const atividadesEnriquecidas = atividades.map((a) => {
+    const artiaId = extrairArtiaIdDeLink(a.linkArtia);
+    const matchArtia = artiaId ? artiaPorId.get(artiaId) : undefined;
+    if (!matchArtia) return a;
+    return {
+      ...a,
+      artiaFolderId: a.artiaFolderId ?? matchArtia.artiaFolderId ?? null,
+      artiaCustomStatusId: a.artiaCustomStatusId ?? matchArtia.artiaCustomStatusId ?? null,
+      artiaStatusName: a.artiaStatusName ?? matchArtia.artiaStatusName ?? null,
+    };
+  });
+
   const idsArtiaNoBanco = new Set(
-    atividades
+    atividadesEnriquecidas
       .map((a) => extrairArtiaIdDeLink(a.linkArtia))
       .filter((id): id is string => Boolean(id))
   );
@@ -555,9 +752,15 @@ export function App() {
   const atividadesBancoFiltradas =
     isTechLead && !isCarouselDriving && filtroResponsavel.startsWith('artia-user:')
       ? []
-      : atividades;
+      : atividadesEnriquecidas;
 
   const todasAtividades = [...atividadesBancoFiltradas, ...artiaFiltradas];
+
+  // Lista unificada (banco + Artia direto, sem duplicar) para o modal de apontamento de horas
+  const atividadesComArtiaModal = [
+    ...atividadesEnriquecidas.filter((a) => Boolean(a.linkArtia)),
+    ...artiaAtividades.filter((a) => !idsArtiaNoBanco.has(a.id.replace(/^artia:/, ''))),
+  ];
 
   const atividadesExibidas = (
     isCarouselDriving && activeTvColab
@@ -787,7 +990,7 @@ export function App() {
                     : 'bg-surface-container dark:bg-[#2b2930] text-on-surface dark:text-[#e6e0e9] hover:bg-surface-container-high dark:hover:bg-[#322f35]'
                 }`}
               >
-                <Clock className="h-4 w-4 shrink-0" />
+                <BarChart3 className="h-4 w-4 shrink-0" />
                 <span className="hidden xl:inline">Sprints / Horas</span>
               </button>
             )}
@@ -986,6 +1189,33 @@ export function App() {
 
         {aba === 'atividades' ? (
           <>
+            {/* Faixa discreta de status Artia + Tempo Real (após login) */}
+            {!isTvDisplay && (artiaContexto?.artiaUser || realtimeOnline) && (
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-4 py-2 rounded-xl bg-surface-container-low dark:bg-[#1d1b20] border border-outline-variant/30 dark:border-[#494551]/60 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  {realtimeOnline && (
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                      <Radio className="h-3.5 w-3.5 animate-pulse" />
+                      Tempo real ativo
+                    </span>
+                  )}
+                  {artiaContexto?.artiaUser && (
+                    <span className="text-on-surface-variant dark:text-[#cbc4d2]">
+                      Artia vinculado:{' '}
+                      <strong className="text-on-surface dark:text-[#e6e0e9]">
+                        {artiaContexto.artiaUser.name}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+                {artiaContexto?.readOnly && (
+                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300">
+                    Artia: somente leitura
+                  </span>
+                )}
+              </div>
+            )}
+
             {/* 4 KPI Metric Cards (Stitch Bento Overview) */}
             <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-surface-container-low dark:bg-[#1d1b20] p-4 rounded-xl border border-outline-variant/30 dark:border-[#494551]/60 shadow-xs flex items-center justify-between">
@@ -1077,11 +1307,11 @@ export function App() {
                         : 'font-medium bg-surface-container dark:bg-[#2b2930] hover:bg-surface-container-high dark:hover:bg-[#322f35] text-on-surface dark:text-[#e6e0e9]'
                     }`}
                   >
-                    Todos ({atividades.length})
+                    Todos ({todasAtividades.length})
                   </button>
 
                   {STATUS_ORDER.map((statusKey) => {
-                    const count = atividades.filter(
+                    const count = todasAtividades.filter(
                       (a) => a.status === statusKey
                     ).length;
                     const active = filtroStatus === statusKey;
@@ -1275,11 +1505,20 @@ export function App() {
                             readOnly={panelReadOnly || atividade.id.startsWith('artia:')}
                             tvLarge={tvLarge}
                             syncingId={syncingId}
+                            updatingStatusId={updatingStatusId}
+                            artiaStatuses={artiaContexto?.customStatuses}
+                            artiaReadOnly={artiaContexto?.readOnly ?? false}
                             onEdit={(a) => {
                               setAtividadeEditando(a);
                               setModalAberto(true);
                             }}
                             onSyncArtia={handleSyncArtia}
+                            onChangeArtiaStatus={
+                              !panelReadOnly ? handleChangeArtiaStatus : undefined
+                            }
+                            onChangeLocalStatus={
+                              !panelReadOnly ? handleChangeLocalStatus : undefined
+                            }
                             onLogHours={
                               !panelReadOnly
                                 ? (a) => {
@@ -1323,6 +1562,8 @@ export function App() {
           atividade={atividadeEditando}
           usuarioAtual={usuario}
           equipe={equipe}
+          artiaReadOnly={artiaContexto?.readOnly ?? true}
+          artiaCustomStatuses={artiaContexto?.customStatuses}
           onClose={() => {
             setModalAberto(false);
             setAtividadeEditando(null);
@@ -1351,8 +1592,13 @@ export function App() {
 
       {modalHorasAberto && !panelReadOnly && (
         <ApontamentoHorasModal
-          atividadesComArtia={atividades.filter((a) => Boolean(a.linkArtia))}
+          atividadesComArtia={atividadesComArtiaModal}
           atividadeInicial={atividadeHorasAlvo}
+          artiaContexto={artiaContexto}
+          onUpdated={() => {
+            carregarAtividades(true);
+            carregarArtia(true);
+          }}
           onClose={() => {
             setModalHorasAberto(false);
             setAtividadeHorasAlvo(null);

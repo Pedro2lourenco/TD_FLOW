@@ -20,12 +20,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.atividade_participantes TO 
 GRANT SELECT, INSERT, UPDATE ON TABLE public.tokens_cadastro TO flowsync_app;
 -- Apontamentos de horas (criados e atualizados com o estado de sincronização com o Artia)
 GRANT SELECT, INSERT, UPDATE ON TABLE public.apontamentos_horas TO flowsync_app;
+-- Painéis e chamados pendentes de validação/produção
+GRANT SELECT, INSERT, UPDATE ON TABLE public.paineis TO flowsync_app;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.painel_pendencias TO flowsync_app;
 
 -- Tabelas de auditoria e conectividade IMUTÁVEIS: apenas SELECT e INSERT (sem UPDATE nem DELETE)
 GRANT SELECT, INSERT ON TABLE public.atividade_logs TO flowsync_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.atividade_logs FROM flowsync_app;
 GRANT SELECT, INSERT ON TABLE public.conectividade_logs TO flowsync_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.conectividade_logs FROM flowsync_app;
+GRANT SELECT, INSERT ON TABLE public.painel_logs TO flowsync_app;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.painel_logs FROM flowsync_app;
 
 -- Garante que futuras tabelas não recebam permissões indevidas automaticamente
 ALTER DEFAULT PRIVILEGES IN SCHEMA public

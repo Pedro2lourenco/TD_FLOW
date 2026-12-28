@@ -132,7 +132,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const where: { projeto?: string; estado?: Ambiente } = {};
     if (typeof req.query.projeto === 'string' && req.query.projeto.trim()) {
-      where.projeto = req.query.projeto.trim();
+      where.projeto = req.query.projeto.trim().slice(0, 120);
     }
     if (
       typeof req.query.estado === 'string' &&
@@ -550,9 +550,10 @@ router.patch(
   })
 );
 
-// GET /api/paineis/:id/logs
+// GET /api/paineis/:id/logs (Bloqueado para conta TV e limitado aos 100 registros mais recentes)
 router.get(
   '/:id/logs',
+  requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD),
   asyncHandler(async (req, res) => {
     const id = String(req.params.id);
     if (!isValidUuid(id)) {
@@ -562,6 +563,7 @@ router.get(
 
     const logs = await prisma.painelLog.findMany({
       where: { painelId: id },
+      take: 100,
       include: {
         usuario: { select: { id: true, nome: true, perfil: true } },
       },

@@ -1236,3 +1236,40 @@ test('GET /api/integracoes/conectividade permite COLABORADOR/TECH_LEAD, bloqueia
     resetarCacheConectividade();
   }
 });
+
+test('conta TV recebe 403 ao alterar painel ou ler logs em /api/paineis', async () => {
+  const painelId = '66666666-6666-4666-8666-666666666666';
+  const rPatch = await fetch(
+    `${base}/api/paineis/${painelId}`,
+    comoUsuario(TV, { method: 'PATCH', body: JSON.stringify({ estado: 'VALIDACAO' }) })
+  );
+  const rLogs = await fetch(`${base}/api/paineis/${painelId}/logs`, comoUsuario(TV));
+  assert.equal(rPatch.status, 403);
+  assert.equal(rLogs.status, 403);
+});
+
+test('POST /api/paineis/:id/pendencias rejeita links não-HTTPS (ex.: javascript:) com 400', async () => {
+  const painelId = '66666666-6666-4666-8666-666666666666';
+  const rJs = await fetch(
+    `${base}/api/paineis/${painelId}/pendencias`,
+    comoUsuario(OUTRO, {
+      method: 'POST',
+      body: JSON.stringify({
+        chamadoMudanca: '8026',
+        linkValidacao: 'javascript:alert(1)',
+      }),
+    })
+  );
+  const rHttp = await fetch(
+    `${base}/api/paineis/${painelId}/pendencias`,
+    comoUsuario(OUTRO, {
+      method: 'POST',
+      body: JSON.stringify({
+        chamadoMudanca: '8026',
+        linkCommit: 'http://inseguro.local/commit/1',
+      }),
+    })
+  );
+  assert.equal(rJs.status, 400);
+  assert.equal(rHttp.status, 400);
+});

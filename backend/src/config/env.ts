@@ -53,6 +53,7 @@ const envSchema = z.object({
   ARTIA_CLIENT_SECRET: z.string().optional().default(''),
   ARTIA_ORGANIZATION_ID: z.string().optional().default(''),
   ARTIA_ACCOUNT_ID: z.string().optional().default(''),
+  ARTIA_TEAM_ID: z.string().optional().default(''),
   ARTIA_DEFAULT_USER: z.string().optional().default(''),
   ARTIA_TEAM_MEMBERS: z.string().optional().default(''),
   ARTIA_CLIENT_MONTHLY_HOURS: z.string().optional().default(''),

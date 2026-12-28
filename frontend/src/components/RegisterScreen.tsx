@@ -13,7 +13,7 @@ import {
   Sun,
   User,
 } from 'lucide-react';
-import { FlowSyncLogo } from './FlowSyncLogo';
+import { TFluxoLogo } from './FlowSyncLogo';
 import { api, ApiError } from '../api';
 import { Theme } from '../hooks/useTheme';
 import { Usuario } from '../types';
@@ -128,15 +128,15 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
   }
 
   const inputClass =
-    'w-full pl-9 pr-3 py-2 rounded-lg bg-surface-container-low dark:bg-[#211f26] border border-outline-variant/50 dark:border-[#494551] text-sm text-on-surface dark:text-[#e6e0e9] placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary/30 dark:focus:ring-inverse-primary/30 focus:border-primary dark:focus:border-inverse-primary transition';
+    'w-full pl-9 pr-3 py-2 rounded-lg bg-surface-container-low dark:bg-[#1C2D3B] border border-outline-variant/50 dark:border-[#2C4457] text-sm text-on-surface dark:text-[#F0F5F8] placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary/30 dark:focus:ring-inverse-primary/30 focus:border-primary dark:focus:border-inverse-primary transition';
 
   return (
-    <div className="min-h-screen flex flex-col bg-background dark:bg-[#141218] text-on-background dark:text-[#e6e0e9] transition-colors">
+    <div className="min-h-screen flex flex-col bg-background dark:bg-[#0E1922] text-on-background dark:text-[#F0F5F8] transition-colors">
       <div className="w-full max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between">
         <button
           type="button"
           onClick={onBackToLogin}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] hover:text-primary dark:hover:text-inverse-primary transition cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] hover:text-primary dark:hover:text-inverse-primary transition cursor-pointer"
         >
           <ArrowLeft className="h-4 w-4" />
           Voltar ao login
@@ -145,7 +145,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
         <button
           type="button"
           onClick={onToggleTheme}
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-low dark:bg-[#211f26] border border-outline-variant/40 dark:border-[#494551] text-xs font-medium text-on-surface-variant dark:text-[#cbc4d2] hover:bg-surface-container dark:hover:bg-[#2b2930] transition cursor-pointer"
+          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-low dark:bg-[#1C2D3B] border border-outline-variant/40 dark:border-[#2C4457] text-xs font-medium text-on-surface-variant dark:text-[#9AB3C4] hover:bg-surface-container dark:hover:bg-[#203342] transition cursor-pointer"
         >
           {theme === 'dark' ? (
             <>
@@ -164,22 +164,23 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
       <div className="flex-1 flex items-center justify-center px-4 pb-12">
         <div className="w-full max-w-md space-y-6">
           <div className="flex flex-col items-center text-center space-y-2.5">
-            <FlowSyncLogo className="h-12 w-12 rounded-xl shadow-sm" />
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-primary dark:text-inverse-primary">
-                Criar Conta no FlowSync
+            <TFluxoLogo variant="wordmark" className="h-9 sm:h-10" />
+            <div className="inline-flex flex-col items-center">
+              <h1 className="font-display text-base font-bold tracking-tight text-on-surface dark:text-[#F0F5F8]">
+                Criar conta
               </h1>
-              <p className="text-xs text-on-surface-variant dark:text-[#cbc4d2] mt-0.5">
-                {etapa === 'solicitar'
-                  ? 'Um código temporário (validade de 5 minutos) será enviado ao responsável.'
-                  : `Informe o código de 6 dígitos enviado para ${destinoMascarado}.`}
-              </p>
+              <span className="mt-1 h-0.5 w-8 rounded-full bg-accent-lime" />
             </div>
+            <p className="text-xs text-on-surface-variant dark:text-[#9AB3C4]">
+              {etapa === 'solicitar'
+                ? 'Um código temporário (validade de 5 minutos) será enviado ao responsável.'
+                : `Informe o código de 6 dígitos enviado para ${destinoMascarado}.`}
+            </p>
           </div>
 
-          <div className="bg-surface-container-lowest dark:bg-[#1d1b20] rounded-xl border border-outline-variant/40 dark:border-[#494551]/70 shadow-sm p-6 sm:p-7 space-y-4">
+          <div className="bg-surface-container-lowest dark:bg-[#15232F] rounded-xl border border-outline-variant/40 dark:border-[#2C4457]/70 shadow-sm p-6 sm:p-7 space-y-4">
             {erro && (
-              <div className="flex items-start gap-2 rounded-lg bg-error-container dark:bg-[#93000a]/30 border border-error/30 p-3 text-xs font-medium text-on-error-container dark:text-[#ffdad6]">
+              <div className="flex items-start gap-2 rounded-lg bg-error-container dark:bg-[#6E1C07]/30 border border-error/30 p-3 text-xs font-medium text-on-error-container dark:text-[#FAD4C8]">
                 <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
                 <span>{erro}</span>
               </div>
@@ -195,7 +196,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
             {etapa === 'solicitar' ? (
               <form onSubmit={solicitarCodigo} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] mb-1.5">
+                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] mb-1.5">
                     Nome completo
                   </label>
                   <div className="relative">
@@ -213,7 +214,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] mb-1.5">
+                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] mb-1.5">
                     E-mail corporativo
                   </label>
                   <div className="relative">
@@ -230,7 +231,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] mb-1.5">
+                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] mb-1.5">
                     Perfil de acesso
                   </label>
                   <div className="grid grid-cols-2 gap-2">
@@ -240,7 +241,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                       className={`py-2 px-3 rounded-lg text-xs font-semibold border transition cursor-pointer ${
                         perfil === 'COLABORADOR'
                           ? 'bg-primary text-on-primary border-primary'
-                          : 'bg-surface-container-low dark:bg-[#211f26] text-on-surface-variant dark:text-[#cbc4d2] border-outline-variant/50 dark:border-[#494551]'
+                          : 'bg-surface-container-low dark:bg-[#1C2D3B] text-on-surface-variant dark:text-[#9AB3C4] border-outline-variant/50 dark:border-[#2C4457]'
                       }`}
                     >
                       Colaborador
@@ -251,7 +252,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                       className={`py-2 px-3 rounded-lg text-xs font-semibold border transition cursor-pointer ${
                         perfil === 'TECH_LEAD'
                           ? 'bg-primary text-on-primary border-primary'
-                          : 'bg-surface-container-low dark:bg-[#211f26] text-on-surface-variant dark:text-[#cbc4d2] border-outline-variant/50 dark:border-[#494551]'
+                          : 'bg-surface-container-low dark:bg-[#1C2D3B] text-on-surface-variant dark:text-[#9AB3C4] border-outline-variant/50 dark:border-[#2C4457]'
                       }`}
                     >
                       Tech Lead (Restrito)
@@ -287,7 +288,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full py-2.5 px-4 rounded-lg bg-primary hover:opacity-90 dark:bg-primary-container dark:hover:bg-primary disabled:opacity-60 text-on-primary font-semibold text-sm transition shadow-sm cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-lg bg-primary hover:bg-primary-container disabled:opacity-60 text-on-primary font-semibold text-sm transition shadow-sm cursor-pointer"
                 >
                   {loading
                     ? 'Enviando código ao responsável...'
@@ -296,8 +297,8 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
               </form>
             ) : (
               <form onSubmit={handleConfirmar} className="space-y-4">
-                <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-surface-container-low dark:bg-[#211f26] border border-outline-variant/40 dark:border-[#494551] text-xs">
-                  <span className="inline-flex items-center gap-1.5 text-on-surface-variant dark:text-[#cbc4d2]">
+                <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-surface-container-low dark:bg-[#1C2D3B] border border-outline-variant/40 dark:border-[#2C4457] text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-on-surface-variant dark:text-[#9AB3C4]">
                     <Clock className="h-3.5 w-3.5 text-primary dark:text-inverse-primary" />
                     Validade do código
                   </span>
@@ -315,7 +316,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] mb-1.5">
+                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] mb-1.5">
                     Código temporário (6 dígitos)
                   </label>
                   <div className="relative">
@@ -337,7 +338,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] mb-1.5">
+                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] mb-1.5">
                     Defina sua senha (mín. 8 caracteres)
                   </label>
                   <div className="relative">
@@ -356,7 +357,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] mb-1.5">
+                  <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] mb-1.5">
                     Confirmar senha
                   </label>
                   <div className="relative">
@@ -377,7 +378,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                 <button
                   type="submit"
                   disabled={loading || segundosRestantes <= 0}
-                  className="w-full py-2.5 px-4 rounded-lg bg-primary hover:opacity-90 dark:bg-primary-container dark:hover:bg-primary disabled:opacity-50 text-on-primary font-semibold text-sm transition shadow-sm cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-lg bg-primary hover:bg-primary-container disabled:opacity-50 text-on-primary font-semibold text-sm transition shadow-sm cursor-pointer"
                 >
                   {loading ? 'Validando e criando conta...' : 'Concluir criação de conta'}
                 </button>
@@ -386,7 +387,7 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => setEtapa('solicitar')}
-                    className="text-outline hover:text-on-surface dark:hover:text-[#e6e0e9] cursor-pointer"
+                    className="text-outline hover:text-on-surface dark:hover:text-[#F0F5F8] cursor-pointer"
                   >
                     Alterar dados
                   </button>

@@ -23,7 +23,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
         src={fotoPerfilUrl}
         alt={nome}
         title={nome}
-        className={`rounded-full object-cover shrink-0 border border-primary/25 dark:border-inverse-primary/30 bg-surface-container dark:bg-[#2b2930] ${className}`}
+        className={`rounded-full object-cover shrink-0 border border-primary/25 dark:border-inverse-primary/30 bg-surface-container dark:bg-[#203342] ${className}`}
       />
     );
   }
@@ -31,7 +31,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   return (
     <div
       title={nome}
-      className={`rounded-full shrink-0 flex items-center justify-center font-bold bg-secondary-container dark:bg-[#2b2930] text-primary dark:text-inverse-primary border border-primary/20 dark:border-inverse-primary/25 select-none ${className}`}
+      className={`rounded-full shrink-0 flex items-center justify-center font-bold bg-secondary-container dark:bg-[#203342] text-primary dark:text-inverse-primary border border-primary/20 dark:border-inverse-primary/25 select-none ${className}`}
     >
       {getInitials(nome)}
     </div>

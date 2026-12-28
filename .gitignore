@@ -14,6 +14,7 @@ frontend/.env.*
 **/mcp_config.json
 
 # Local AI agent plugins, security audit reports & Stitch downloaded design cache
+.agent/
 .agents/
 SECURITY-AUDIT.md
 .stitch/

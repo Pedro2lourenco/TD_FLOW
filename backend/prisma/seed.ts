@@ -13,8 +13,60 @@ const prisma = new PrismaClient();
  * variáveis de ambiente. Não apaga nada: a antiga limpeza de "demonstração" por título
  * removia também atividades reais (e seus logs) com o mesmo nome.
  */
+const PAINEIS_INICIAIS: Array<{ projeto: string; categoria: string; nome: string }> = [
+  // São Lourenço — Equipes Multiprofissionais
+  { projeto: 'São Lourenço', categoria: 'Equipes Multiprofissionais', nome: 'Ações interprofissionais' },
+  { projeto: 'São Lourenço', categoria: 'Equipes Multiprofissionais', nome: 'Média de atendimento por eMulti' },
+  // São Lourenço — Estratégia Saúde da Família
+  { projeto: 'São Lourenço', categoria: 'Estratégia Saúde da Família', nome: 'Acesso à atenção primária à saúde' },
+  { projeto: 'São Lourenço', categoria: 'Estratégia Saúde da Família', nome: 'Cuidado da gestante' },
+  { projeto: 'São Lourenço', categoria: 'Estratégia Saúde da Família', nome: 'Cuidado da pessoa com diabetes' },
+  { projeto: 'São Lourenço', categoria: 'Estratégia Saúde da Família', nome: 'Cuidado da pessoa com hipertensão' },
+  { projeto: 'São Lourenço', categoria: 'Estratégia Saúde da Família', nome: 'Cuidado da pessoa idosa' },
+  { projeto: 'São Lourenço', categoria: 'Estratégia Saúde da Família', nome: 'Cuidado da saúde da mulher' },
+  { projeto: 'São Lourenço', categoria: 'Estratégia Saúde da Família', nome: 'Cuidado no desenvolvimento infantil' },
+  // São Lourenço — Geral
+  { projeto: 'São Lourenço', categoria: 'Geral', nome: 'Acesso - integralidade' },
+  { projeto: 'São Lourenço', categoria: 'Geral', nome: 'Captação ponderada' },
+  { projeto: 'São Lourenço', categoria: 'Geral', nome: 'Cidadãos' },
+  { projeto: 'São Lourenço', categoria: 'Geral', nome: 'Duplicidade de cidadãos' },
+  // São Lourenço — Produção
+  { projeto: 'São Lourenço', categoria: 'Produção', nome: 'Condições por endereço' },
+  { projeto: 'São Lourenço', categoria: 'Produção', nome: 'Condições por equipe' },
+  { projeto: 'São Lourenço', categoria: 'Produção', nome: 'Consolidado' },
+  { projeto: 'São Lourenço', categoria: 'Produção', nome: 'Informatiza APS' },
+  { projeto: 'São Lourenço', categoria: 'Produção', nome: 'Procedimentos' },
+  { projeto: 'São Lourenço', categoria: 'Produção', nome: 'Vacinas' },
+  // São Lourenço — Saúde Bucal
+  { projeto: 'São Lourenço', categoria: 'Saúde Bucal', nome: 'Escovação supervisionada' },
+  { projeto: 'São Lourenço', categoria: 'Saúde Bucal', nome: 'Primeira consulta' },
+  { projeto: 'São Lourenço', categoria: 'Saúde Bucal', nome: 'Procedimentos preventivos' },
+  { projeto: 'São Lourenço', categoria: 'Saúde Bucal', nome: 'Taxa de exodontia' },
+  { projeto: 'São Lourenço', categoria: 'Saúde Bucal', nome: 'Tratamento restaurador atraumático' },
+  { projeto: 'São Lourenço', categoria: 'Saúde Bucal', nome: 'Tratamentos concluídos' },
+  // São Lourenço — Vínculos e Acompanhamento
+  { projeto: 'São Lourenço', categoria: 'Vínculos e Acompanhamento', nome: 'Acompanhamento' },
+  { projeto: 'São Lourenço', categoria: 'Vínculos e Acompanhamento', nome: 'Atualização de cadastro' },
+];
+
 async function main() {
   console.log('Preparando banco do FlowSync para ambiente de teste real...');
+
+  // Seed idempotente do catálogo de painéis (não sobrescreve estado nem histórico existente)
+  for (const p of PAINEIS_INICIAIS) {
+    await prisma.painel.upsert({
+      where: {
+        projeto_categoria_nome: {
+          projeto: p.projeto,
+          categoria: p.categoria,
+          nome: p.nome,
+        },
+      },
+      update: {},
+      create: p,
+    });
+  }
+  console.log(`Catálogo de painéis verificado (${PAINEIS_INICIAIS.length} painéis).`);
 
   // Bootstrap opcional de Tech Lead via variáveis de ambiente
   const leadEmail = process.env.BOOTSTRAP_TECH_LEAD_EMAIL?.trim().toLowerCase();

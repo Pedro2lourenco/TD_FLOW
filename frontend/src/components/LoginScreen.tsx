@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, Lock, Mail, Moon, Sun, UserPlus } from 'lucide-react';
-import { FlowSyncLogo } from './FlowSyncLogo';
+import { TFluxoLogo } from './FlowSyncLogo';
 import { api, ApiError } from '../api';
 import { Theme } from '../hooks/useTheme';
 import { Usuario } from '../types';
@@ -42,7 +42,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-background dark:bg-[#141218] text-on-background dark:text-[#e6e0e9] transition-colors">
+    <div className="min-h-screen flex flex-col bg-background dark:bg-[#0E1922] text-on-background dark:text-[#F0F5F8] transition-colors">
       {/* Barra superior com seletor de tema */}
       <div className="w-full max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-end">
         <button
@@ -50,20 +50,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           onClick={onToggleTheme}
           title={
             theme === 'dark'
-              ? 'Alternar para Modo Claro'
-              : 'Alternar para Modo Escuro'
+              ? 'Alternar para modo claro'
+              : 'Alternar para modo escuro'
           }
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface-container-low dark:bg-[#211f26] border border-outline-variant/40 dark:border-[#494551] text-xs font-medium text-on-surface-variant dark:text-[#cbc4d2] hover:bg-surface-container dark:hover:bg-[#2b2930] transition cursor-pointer"
+          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-container-lowest dark:bg-[#1C2D3B] border border-outline-variant/60 dark:border-[#2C4457] text-xs font-medium text-on-surface-variant dark:text-[#9AB3C4] hover:bg-surface-container dark:hover:bg-[#203342] transition cursor-pointer"
         >
           {theme === 'dark' ? (
             <>
-              <Sun className="h-3.5 w-3.5 text-tertiary-fixed-dim" />
-              Modo Claro
+              <Sun className="h-3.5 w-3.5 text-accent-lime" />
+              Modo claro
             </>
           ) : (
             <>
               <Moon className="h-3.5 w-3.5 text-primary" />
-              Modo Escuro
+              Modo escuro
             </>
           )}
         </button>
@@ -73,28 +73,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <div className="flex-1 flex items-center justify-center px-4 pb-12">
         <div className="w-full max-w-md space-y-6">
           <div className="flex flex-col items-center text-center space-y-2.5">
-            <FlowSyncLogo className="h-12 w-12 rounded-xl shadow-sm" />
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-primary dark:text-inverse-primary">
-                FlowSync
-              </h1>
-              <p className="text-xs text-on-surface-variant dark:text-[#cbc4d2] mt-0.5">
-                Gestão Técnica de Atividades • Artia &amp; GLPI
-              </p>
-            </div>
+            <h1 className="sr-only">T+Fluxo</h1>
+            <TFluxoLogo variant="wordmark" className="h-10 sm:h-11" />
+            <span className="h-1 w-10 rounded-full bg-accent-lime" />
+            <p className="text-xs text-on-surface-variant dark:text-[#9AB3C4]">
+              Gestão técnica de atividades · Artia &amp; GLPI
+            </p>
           </div>
 
-          <div className="bg-surface-container-lowest dark:bg-[#1d1b20] rounded-xl border border-outline-variant/40 dark:border-[#494551]/70 shadow-sm p-6 sm:p-7 space-y-5">
+          <div className="bg-surface-container-lowest dark:bg-[#15232F] rounded-2xl border border-outline-variant/60 dark:border-[#2C4457] shadow-sm p-6 sm:p-8 space-y-5">
             <form onSubmit={handleSubmit} className="space-y-4">
               {erro && (
-                <div className="flex items-start gap-2 rounded-lg bg-error-container dark:bg-[#93000a]/30 border border-error/30 p-3 text-xs font-medium text-on-error-container dark:text-[#ffdad6]">
+                <div className="flex items-start gap-2 rounded-xl bg-error-container dark:bg-[#6E1C07]/40 border border-error/35 p-3 text-xs font-medium text-on-error-container dark:text-[#FAD4C8]">
                   <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
                   <span>{erro}</span>
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] mb-1.5">
+                <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] mb-1.5">
                   E-mail corporativo
                 </label>
                 <div className="relative">
@@ -104,14 +101,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="nome@empresa.com.br"
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-surface-container-low dark:bg-[#211f26] border border-outline-variant/50 dark:border-[#494551] text-sm text-on-surface dark:text-[#e6e0e9] placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary/30 dark:focus:ring-inverse-primary/30 focus:border-primary dark:focus:border-inverse-primary transition"
+                    placeholder="nome@tascomtecnologia.com.br"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-surface-container-low dark:bg-[#1C2D3B] border border-outline-variant/70 dark:border-[#2C4457] text-sm text-on-surface dark:text-[#F0F5F8] placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary/30 dark:focus:ring-inverse-primary/30 focus:border-primary dark:focus:border-inverse-primary transition"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#cbc4d2] mb-1.5">
+                <label className="block text-xs font-semibold text-on-surface-variant dark:text-[#9AB3C4] mb-1.5">
                   Senha
                 </label>
                 <div className="relative">
@@ -123,7 +120,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     value={senha}
                     onChange={(e) => setSenha(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full pl-9 pr-3 py-2 rounded-lg bg-surface-container-low dark:bg-[#211f26] border border-outline-variant/50 dark:border-[#494551] text-sm text-on-surface dark:text-[#e6e0e9] placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary/30 dark:focus:ring-inverse-primary/30 focus:border-primary dark:focus:border-inverse-primary transition"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-surface-container-low dark:bg-[#1C2D3B] border border-outline-variant/70 dark:border-[#2C4457] text-sm text-on-surface dark:text-[#F0F5F8] placeholder:text-outline focus:outline-none focus:ring-2 focus:ring-primary/30 dark:focus:ring-inverse-primary/30 focus:border-primary dark:focus:border-inverse-primary transition"
                   />
                 </div>
               </div>
@@ -131,14 +128,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-4 rounded-lg bg-primary hover:opacity-90 dark:bg-primary-container dark:hover:bg-primary text-on-primary font-semibold text-sm transition shadow-sm cursor-pointer disabled:opacity-60"
+                className="w-full py-2.5 px-4 rounded-xl bg-primary hover:bg-primary-container text-on-primary font-display font-semibold text-sm transition shadow-xs cursor-pointer disabled:opacity-60"
               >
-                {loading ? 'Autenticando...' : 'Entrar no FlowSync'}
+                {loading ? 'Autenticando...' : 'Entrar no T+Fluxo'}
               </button>
             </form>
 
-            <div className="pt-4 border-t border-outline-variant/30 dark:border-[#494551]/60 flex items-center justify-between gap-2 text-xs">
-              <span className="text-on-surface-variant dark:text-[#cbc4d2]">
+            <div className="pt-4 border-t border-outline-variant/40 dark:border-[#2C4457] flex items-center justify-between gap-2 text-xs">
+              <span className="text-on-surface-variant dark:text-[#9AB3C4]">
                 Primeiro acesso?
               </span>
               <button
@@ -151,6 +148,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </button>
             </div>
           </div>
+
+          <p className="text-center text-[11px] uppercase tracking-[1px] text-outline">
+            TASCOM · Tecnologia em saúde
+          </p>
         </div>
       </div>
     </div>

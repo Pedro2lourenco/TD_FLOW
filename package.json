@@ -2,7 +2,7 @@
   "name": "flowsync",
   "version": "1.0.0",
   "private": true,
-  "description": "FlowSync - Gestão de Atividades Técnicas com RBAC, Auditoria e Integração Artia/GLPI",
+  "description": "T+Fluxo (TASCOM Tecnologia) - Gestão de Atividades Técnicas com RBAC, Auditoria e Integração Artia/GLPI",
   "scripts": {
     "dev:backend": "npm run dev --prefix backend",
     "dev:frontend": "npm run dev --prefix frontend",

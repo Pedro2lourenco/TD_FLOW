@@ -1,12 +1,32 @@
 import {
   ApontamentoHoras,
+  ArtiaContextResult,
+  ArtiaFolderSummary,
+  ArtiaLiveTimeEntry,
   ArtiaPendingActivity,
   ArtiaSprintHoursResult,
   ArtiaTeamListResult,
+  ArtiaTimeEntriesPageResult,
   Atividade,
   AtividadeLog,
+  ConectividadeIntegracoesResumo,
+  Painel,
   Usuario,
 } from './types';
+
+export interface ApontamentoPayload {
+  dataApontamento: string;
+  horaInicio?: string | null;
+  horaFim?: string | null;
+  horas?: number;
+  descricao: string;
+  tipoApontamento: string;
+  autorizadoPor?: string | null;
+  justificativa?: string | null;
+  comentarioAtividade?: string | null;
+  customStatusId?: number | null;
+  folderId?: number | null;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -91,13 +111,11 @@ export const api = {
       `/api/atividades/${atividadeId}/apontamentos`
     ),
 
-  criarApontamentoHoras: (
-    atividadeId: string,
-    payload: { horas: number; dataApontamento: string; descricao: string }
-  ) =>
+  criarApontamentoHoras: (atividadeId: string, payload: ApontamentoPayload) =>
     request<{
       sucessoArtia: boolean;
       erroArtia?: string;
+      avisos?: string[];
       apontamento: ApontamentoHoras;
     }>(`/api/atividades/${atividadeId}/apontamentos`, {
       method: 'POST',
@@ -112,6 +130,12 @@ export const api = {
     }>(`/api/atividades/${atividadeId}/apontamentos/${apontamentoId}/sync-artia`, {
       method: 'POST',
     }),
+
+  apagarApontamentoLocal: (atividadeId: string, apontamentoId: string) =>
+    request<{ sucesso: boolean; deletedId: string }>(
+      `/api/atividades/${atividadeId}/apontamentos/${apontamentoId}`,
+      { method: 'DELETE' }
+    ),
 
   listarAtividades: (filters: Record<string, string> = {}) => {
     const params = new URLSearchParams();
@@ -131,7 +155,11 @@ export const api = {
     }),
 
   atualizarAtividade: (id: string, payload: Record<string, unknown>) =>
-    request<{ atividade: Atividade }>(`/api/atividades/${id}`, {
+    request<{
+      atividade: Atividade;
+      artiaStatusAtualizado?: string | null;
+      avisoArtia?: string | null;
+    }>(`/api/atividades/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
@@ -156,6 +184,108 @@ export const api = {
 
   listarUsuarios: () => request<{ usuarios: Usuario[] }>('/api/usuarios'),
 
+  obterConectividadeIntegracoes: (forceRefresh = false) =>
+    request<ConectividadeIntegracoesResumo>(
+      `/api/integracoes/conectividade${forceRefresh ? '?refresh=1' : ''}`
+    ),
+
+  obterContextoArtia: (forceRefresh = false) =>
+    request<ArtiaContextResult>(
+      `/api/artia/contexto${forceRefresh ? '?refresh=1' : ''}`
+    ),
+
+  listarPastasArtia: (busca = '') => {
+    const qs = busca.trim() ? `?busca=${encodeURIComponent(busca.trim())}` : '';
+    return request<{ pastas: ArtiaFolderSummary[] }>(`/api/artia/pastas${qs}`);
+  },
+
+  listarApontamentosContaArtia: (
+    filters: {
+      page?: number;
+      dataInicio?: string;
+      dataFim?: string;
+      activityId?: string;
+      usuarioId?: string;
+    } = {}
+  ) => {
+    const params = new URLSearchParams();
+    if (filters.page && filters.page > 1) params.set('page', String(filters.page));
+    if (filters.dataInicio) params.set('dataInicio', filters.dataInicio);
+    if (filters.dataFim) params.set('dataFim', filters.dataFim);
+    if (filters.activityId) params.set('activityId', filters.activityId);
+    if (filters.usuarioId) params.set('usuarioId', filters.usuarioId);
+    const qs = params.toString();
+    return request<ArtiaTimeEntriesPageResult>(
+      `/api/artia/apontamentos${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  atualizarApontamentoArtia: (
+    timeEntryId: string,
+    payload: ApontamentoPayload
+  ) =>
+    request<{ sucesso: boolean; apontamento: ArtiaLiveTimeEntry }>(
+      `/api/artia/apontamentos/${encodeURIComponent(timeEntryId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  apagarApontamentoArtia: (timeEntryId: string) =>
+    request<{ sucesso: boolean; deletedId: string }>(
+      `/api/artia/apontamentos/${encodeURIComponent(timeEntryId)}`,
+      { method: 'DELETE' }
+    ),
+
+  listarApontamentosArtia: (artiaActivityId: string) =>
+    request<{ apontamentos: ArtiaLiveTimeEntry[] }>(
+      `/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/apontamentos`
+    ),
+
+  apontarHorasDiretoArtia: (
+    artiaActivityId: string,
+    payload: ApontamentoPayload
+  ) =>
+    request<{
+      sucessoArtia: boolean;
+      artiaTimeEntryId: string | null;
+      commentId: string | null;
+      statusAtualizado: string | null;
+      avisos: string[];
+    }>(`/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/apontamentos`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  comentarAtividadeArtia: (artiaActivityId: string, comentario: string) =>
+    request<{ sucesso: boolean; commentId: string | null }>(
+      `/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/comentarios`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ comentario }),
+      }
+    ),
+
+  alterarStatusAtividadeArtia: (
+    artiaActivityId: string,
+    payload: { customStatusId: number; folderId?: number | null }
+  ) =>
+    request<{
+      sucesso: boolean;
+      statusName: string;
+      closesActivity: boolean;
+      atividadeLocalId?: string | null;
+      atividadeLocalStatus?: string | null;
+      aviso?: string | null;
+    }>(
+      `/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
   listarPendentesArtia: (usuarioId?: string) => {
     const qs = usuarioId ? `?usuarioId=${encodeURIComponent(usuarioId)}` : '';
     return request<{
@@ -166,10 +296,25 @@ export const api = {
     }>(`/api/artia/pendentes${qs}`);
   },
 
-  listarEquipeArtia: (forceRefresh = false) =>
-    request<ArtiaTeamListResult>(
-      `/api/artia/equipe${forceRefresh ? '?refresh=1' : ''}`
-    ),
+  listarEquipeArtia: (forceRefresh = false, teamId?: string) => {
+    const params = new URLSearchParams();
+    if (forceRefresh) params.set('refresh', '1');
+    if (teamId) params.set('teamId', teamId);
+    const qs = params.toString();
+    return request<ArtiaTeamListResult>(
+      `/api/artia/equipe${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  buscarAtividadesArtia: (q: string) =>
+    request<{
+      atividades: Array<{
+        artiaActivityId: string;
+        titulo: string;
+        statusArtia: string;
+        linkArtia: string;
+      }>;
+    }>(`/api/artia/buscar?q=${encodeURIComponent(q)}`),
 
   listarHorasSprintsArtia: (mesAno?: string, forceRefresh = false) => {
     const params = new URLSearchParams();
@@ -195,4 +340,63 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  listarPaineis: (filters: { projeto?: string; estado?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (filters.projeto) params.set('projeto', filters.projeto);
+    if (filters.estado) params.set('estado', filters.estado);
+    const qs = params.toString();
+    return request<{ paineis: Painel[]; artiaBaseUrl?: string | null }>(
+      `/api/paineis${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  atualizarPainel: (
+    id: string,
+    payload: {
+      estado: 'VALIDACAO' | 'PRODUCAO';
+      observacao?: string | null;
+    }
+  ) =>
+    request<{ painel: Painel }>(`/api/paineis/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  adicionarPendenciaPainel: (
+    painelId: string,
+    payload: {
+      chamadoMudanca: string;
+      linkCommit?: string | null;
+      linkValidacao?: string | null;
+      atividadeId?: string | null;
+      atividadeRef?: string | null;
+      observacao?: string | null;
+    }
+  ) =>
+    request<{ painel: Painel }>(`/api/paineis/${painelId}/pendencias`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  atualizarPendenciaPainel: (
+    painelId: string,
+    pendenciaId: string,
+    payload: {
+      pendente?: boolean;
+      chamadoMudanca?: string;
+      linkCommit?: string | null;
+      linkValidacao?: string | null;
+      atividadeId?: string | null;
+      atividadeRef?: string | null;
+      observacao?: string | null;
+    }
+  ) =>
+    request<{ painel: Painel }>(
+      `/api/paineis/${painelId}/pendencias/${pendenciaId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
 };

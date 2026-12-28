@@ -14,6 +14,8 @@ export type StatusAtividade =
 
 export type Ambiente = 'VALIDACAO' | 'PRODUCAO';
 
+export type EscopoAtividade = 'INDIVIDUAL' | 'EQUIPE';
+
 export type StatusSyncArtia =
   | 'NAO_APLICAVEL'
   | 'PENDENTE'
@@ -45,12 +47,23 @@ export interface ApontamentoHoras {
   usuarioId: string;
   horas: number;
   dataApontamento: string;
+  horaInicio?: string | null;
+  horaFim?: string | null;
+  tipoApontamento?: string;
+  autorizadoPor?: string | null;
+  justificativa?: string | null;
   descricao: string;
+  artiaTimeEntryId?: string | null;
   artiaSyncStatus: StatusSyncArtia;
   artiaLastSyncAt: string | null;
   artiaSyncError: string | null;
   criadoEm: string;
   usuario: Pick<Usuario, 'id' | 'nome' | 'perfil' | 'fotoPerfilUrl'>;
+}
+
+export interface AtividadeParticipante {
+  usuarioId: string;
+  usuario: Usuario;
 }
 
 export interface Atividade {
@@ -59,6 +72,7 @@ export interface Atividade {
   descricao: string | null;
   tipo: TipoAtividade;
   status: StatusAtividade;
+  escopo?: EscopoAtividade;
   ambiente: Ambiente | null;
   linkArtia: string | null;
   linkGlpi: string | null;
@@ -68,6 +82,10 @@ export interface Atividade {
   artiaSyncStatus: StatusSyncArtia;
   artiaLastSyncAt: string | null;
   artiaSyncError: string | null;
+  artiaFolderId?: number | null;
+  artiaCustomStatusId?: number | null;
+  artiaStatusName?: string | null;
+  prazoEstimado?: string | null;
   responsavelId: string;
   ultimaAtualizacaoPorId: string;
   ultimaAtualizacaoEm: string;
@@ -75,6 +93,126 @@ export interface Atividade {
   atualizadoEm: string;
   responsavel: Usuario;
   ultimaAtualizacaoPor: Usuario;
+  participantes?: AtividadeParticipante[];
+}
+
+export interface PrazoAtividadeInfo {
+  situacao: 'ATRASADA' | 'VENCE_HOJE' | 'NO_PRAZO' | 'SEM_PRAZO';
+  diasAtraso: number;
+  dataFormatada: string | null;
+}
+
+export function avaliarPrazoAtividade(
+  prazoEstimado: string | null | undefined,
+  status: StatusAtividade
+): PrazoAtividadeInfo {
+  if (!prazoEstimado) {
+    return { situacao: 'SEM_PRAZO', diasAtraso: 0, dataFormatada: null };
+  }
+  const raw = prazoEstimado.trim();
+  let year = 0;
+  let month = 0;
+  let day = 0;
+
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const brMatch = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else if (brMatch) {
+    day = Number(brMatch[1]);
+    month = Number(brMatch[2]);
+    year = Number(brMatch[3]);
+  } else {
+    return { situacao: 'SEM_PRAZO', diasAtraso: 0, dataFormatada: null };
+  }
+
+  const dueUtc = Date.UTC(year, month - 1, day);
+  if (Number.isNaN(dueUtc)) {
+    return { situacao: 'SEM_PRAZO', diasAtraso: 0, dataFormatada: null };
+  }
+
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.floor((todayUtc - dueUtc) / 86_400_000);
+  const dataFormatada = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+
+  if (status === 'CONCLUIDO') {
+    return { situacao: 'NO_PRAZO', diasAtraso: 0, dataFormatada };
+  }
+  if (diffDays > 0) {
+    return { situacao: 'ATRASADA', diasAtraso: diffDays, dataFormatada };
+  }
+  if (diffDays === 0) {
+    return { situacao: 'VENCE_HOJE', diasAtraso: 0, dataFormatada };
+  }
+  return { situacao: 'NO_PRAZO', diasAtraso: 0, dataFormatada };
+}
+
+export interface ArtiaUserMatch {
+  userId: number;
+  name: string;
+  email: string | null;
+  role: string | null;
+}
+
+export interface ArtiaCustomFieldDef {
+  id: string;
+  hash: string;
+  tableLabel: string;
+  format: string;
+  required: boolean;
+  multiple: boolean;
+  options: string[] | null;
+}
+
+export interface ArtiaCustomStatusDef {
+  id: number;
+  statusName: string;
+  closesActivity: boolean;
+}
+
+export interface ArtiaContextResult {
+  accountId: number;
+  readOnly: boolean;
+  glpiWebUrl?: string | null;
+  artiaUser: ArtiaUserMatch | null;
+  customStatuses: ArtiaCustomStatusDef[];
+  timeEntryFields: ArtiaCustomFieldDef[];
+  atividades: ArtiaPendingActivity[];
+}
+
+export interface ArtiaFolderSummary {
+  id: number;
+  name: string;
+  path: string;
+}
+
+export interface ArtiaLiveTimeEntry {
+  id: string;
+  activityId: number;
+  activityTitle?: string | null;
+  linkArtia?: string | null;
+  userId?: number | null;
+  dateAt: string;
+  startTime: string | null;
+  endTime: string | null;
+  duration: number;
+  observation: string;
+  registeredByName: string | null;
+  tipoApontamento?: string | null;
+  autorizadoPor?: string | null;
+  justificativa?: string | null;
+  status: string | null;
+}
+
+export interface ArtiaTimeEntriesPageResult {
+  apontamentos: ArtiaLiveTimeEntry[];
+  totalCount: number;
+  page: number;
+  totalPages: number;
+  totalHorasPagina: number;
 }
 
 export interface ArtiaPendingActivity {
@@ -84,6 +222,7 @@ export interface ArtiaPendingActivity {
   pasta: string | null;
   titulo: string;
   statusArtia: string;
+  customStatusId?: number | null;
   percentualConcluido: number;
   esforcoEstimado: number | null;
   esforcoReal: number | null;
@@ -103,9 +242,17 @@ export interface ArtiaTeamMember {
   atividades: ArtiaPendingActivity[];
 }
 
+export interface ArtiaTeamOption {
+  id: string;
+  nome: string;
+}
+
 export interface ArtiaTeamListResult {
   accountId: number;
   atualizadoEm: string;
+  equipeAtivaId: string | null;
+  equipeAtivaNome: string | null;
+  equipesDisponiveis: ArtiaTeamOption[];
   membros: ArtiaTeamMember[];
   atividadesGerais: ArtiaPendingActivity[];
 }
@@ -118,6 +265,8 @@ export interface ArtiaSprintActivitySummary {
   responsavelArtia: string | null;
   horasEstimadas: number;
   horasRealizadas: number;
+  emSprint: boolean;
+  pasta: string | null;
   linkArtia: string;
   linkGlpi: string | null;
 }
@@ -132,9 +281,39 @@ export interface ArtiaClientSprintSummary {
   atividadesPendentes: number;
   horasEstimadas: number;
   horasRealizadas: number;
+  horasEmSprint: number;
+  horasForaSprint: number;
   horasContratadas: number | null;
   horasDisponiveis: number | null;
   atividades: ArtiaSprintActivitySummary[];
+}
+
+export interface ArtiaEmployeeMonthDestination {
+  destino: string;
+  horas: number;
+  emSprint: boolean;
+}
+
+export interface ArtiaEmployeeMonthActivity {
+  artiaActivityId: string;
+  folderId: number | null;
+  destino: string;
+  pasta: string | null;
+  emSprint: boolean;
+  horas: number;
+  ultimaData: string | null;
+  observacao: string | null;
+  linkArtia: string;
+}
+
+export interface ArtiaEmployeeMonthSummary {
+  nome: string;
+  totalHoras: number;
+  horasEmSprint: number;
+  horasForaSprint: number;
+  totalLancamentos: number;
+  porDestino: ArtiaEmployeeMonthDestination[];
+  atividades: ArtiaEmployeeMonthActivity[];
 }
 
 export interface ArtiaSprintHoursResult {
@@ -146,6 +325,59 @@ export interface ArtiaSprintHoursResult {
   totalHorasRealizadas: number;
   totalHorasEstimadas: number;
   clientes: ArtiaClientSprintSummary[];
+  funcionarios: ArtiaEmployeeMonthSummary[];
+}
+
+export interface PainelPendencia {
+  id: string;
+  painelId: string;
+  chamadoMudanca: string;
+  linkCommit: string | null;
+  linkValidacao: string | null;
+  atividadeId: string | null;
+  atividadeRef: string | null;
+  observacao: string | null;
+  pendente: boolean;
+  criadoEm: string;
+  resolvidoEm: string | null;
+  atividade: Pick<Atividade, 'id' | 'titulo' | 'tipo' | 'status'> | null;
+  criadoPor: Pick<Usuario, 'id' | 'nome' | 'perfil'>;
+}
+
+export interface PainelLog {
+  id: string;
+  painelId: string;
+  usuarioId: string;
+  estadoAnterior: Ambiente | null;
+  estadoNovo: Ambiente;
+  chamadoMudanca: string | null;
+  linkCommit: string | null;
+  linkValidacao: string | null;
+  atividadeId: string | null;
+  atividadeRef: string | null;
+  observacao: string | null;
+  criadoEm: string;
+  usuario: Pick<Usuario, 'id' | 'nome' | 'perfil'>;
+}
+
+export interface Painel {
+  id: string;
+  projeto: string;
+  categoria: string;
+  nome: string;
+  estado: Ambiente;
+  chamadoMudanca: string | null;
+  linkCommit: string | null;
+  linkValidacao: string | null;
+  atividadeId: string | null;
+  atividadeRef: string | null;
+  observacao: string | null;
+  ultimaAtualizacaoPorId: string | null;
+  ultimaAtualizacaoEm: string;
+  atividade: Pick<Atividade, 'id' | 'titulo' | 'tipo' | 'status'> | null;
+  ultimaAtualizacaoPor: Pick<Usuario, 'id' | 'nome' | 'perfil'> | null;
+  pendencias: PainelPendencia[];
+  logs: PainelLog[];
 }
 
 export interface AtividadeLog {
@@ -165,6 +397,48 @@ export interface AtividadeLog {
   };
 }
 
+export type StatusConectividade =
+  | 'OK'
+  | 'INDISPONIVEL'
+  | 'TIMEOUT'
+  | 'ERRO_AUTENTICACAO'
+  | 'ERRO'
+  | 'NAO_CONFIGURADO';
+
+export interface ServicoConectividadeResumo {
+  servico: 'ARTIA' | 'GLPI';
+  nome: string;
+  configurado: boolean;
+  modo: 'api' | 'web_only' | 'nao_configurado';
+  status: StatusConectividade;
+  conectado: boolean;
+  httpStatus: number | null;
+  latenciaMs: number | null;
+  requestId: string | null;
+  mensagem: string;
+  verificadoEm: string;
+}
+
+export interface ConectividadeEventoResumo {
+  id: string;
+  servico: 'ARTIA_AUTH' | 'ARTIA_GRAPHQL' | 'GLPI' | 'NEON_DB' | 'SMTP';
+  status: Exclude<StatusConectividade, 'NAO_CONFIGURADO'>;
+  operacao: string;
+  httpStatus: number | null;
+  latenciaMs: number | null;
+  requestId: string | null;
+  mensagem: string | null;
+  criadoEm: string;
+}
+
+export interface ConectividadeIntegracoesResumo {
+  atualizadoEm: string;
+  emCache: boolean;
+  artia: ServicoConectividadeResumo;
+  glpi: ServicoConectividadeResumo;
+  ultimosEventos: ConectividadeEventoResumo[];
+}
+
 export const TIPO_LABELS: Record<TipoAtividade, string> = {
   PROJETO: 'Projeto',
   PAINEL: 'Painel',
@@ -182,6 +456,11 @@ export const STATUS_LABELS: Record<StatusAtividade, string> = {
 export const AMBIENTE_LABELS: Record<Ambiente, string> = {
   VALIDACAO: 'Validação',
   PRODUCAO: 'Produção',
+};
+
+export const ESCOPO_LABELS: Record<EscopoAtividade, string> = {
+  INDIVIDUAL: 'Individual',
+  EQUIPE: 'Equipe / Alocada',
 };
 
 export const ACAO_LOG_LABELS: Record<AcaoLog, string> = {

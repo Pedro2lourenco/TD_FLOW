@@ -118,18 +118,18 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#141218]/65 backdrop-blur-xs p-4">
-      <div className="bg-surface-container-lowest dark:bg-[#1d1b20] rounded-2xl shadow-2xl border border-outline-variant/40 dark:border-[#494551] w-full max-w-md overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-outline-variant/30 dark:border-[#494551]/60 bg-surface-container-low dark:bg-[#211f26]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0E1922]/65 backdrop-blur-xs p-4">
+      <div className="bg-surface-container-lowest dark:bg-[#15232F] rounded-2xl shadow-2xl border border-outline-variant/40 dark:border-[#2C4457] w-full max-w-md overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-outline-variant/30 dark:border-[#2C4457]/60 bg-surface-container-low dark:bg-[#1C2D3B]">
           <div className="flex items-center gap-2">
             <Camera className="h-4 w-4 text-primary dark:text-inverse-primary" />
-            <h2 className="text-sm font-bold text-on-surface dark:text-[#e6e0e9]">
+            <h2 className="text-sm font-bold text-on-surface dark:text-[#F0F5F8]">
               Foto de Perfil
             </h2>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-outline hover:text-on-surface dark:hover:text-[#e6e0e9] hover:bg-surface-container dark:hover:bg-[#2b2930] transition cursor-pointer"
+            className="p-1.5 rounded-lg text-outline hover:text-on-surface dark:hover:text-[#F0F5F8] hover:bg-surface-container dark:hover:bg-[#203342] transition cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -137,7 +137,7 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
 
         <div className="p-6 space-y-5">
           {erro && (
-            <div className="flex items-start gap-2 rounded-lg bg-error-container dark:bg-[#93000a]/30 border border-error/30 p-3 text-xs font-medium text-on-error-container dark:text-[#ffdad6]">
+            <div className="flex items-start gap-2 rounded-lg bg-error-container dark:bg-[#6E1C07]/30 border border-error/30 p-3 text-xs font-medium text-on-error-container dark:text-[#FAD4C8]">
               <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
               <span>{erro}</span>
             </div>
@@ -146,7 +146,7 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
           {/* Pré-visualização circular */}
           <div className="flex flex-col items-center gap-3">
             {imageEl ? (
-              <div className="relative h-40 w-40 rounded-full overflow-hidden border-2 border-primary dark:border-inverse-primary shadow-md bg-surface-container dark:bg-[#2b2930]">
+              <div className="relative h-40 w-40 rounded-full overflow-hidden border-2 border-primary dark:border-inverse-primary shadow-md bg-surface-container dark:bg-[#203342]">
                 <canvas
                   ref={canvasRef}
                   width={OUTPUT_SIZE}
@@ -173,7 +173,7 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-surface-container dark:bg-[#2b2930] hover:bg-surface-container-high dark:hover:bg-[#322f35] text-xs font-semibold text-on-surface dark:text-[#e6e0e9] transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-surface-container dark:bg-[#203342] hover:bg-surface-container-high dark:hover:bg-[#2F475A] text-xs font-semibold text-on-surface dark:text-[#F0F5F8] transition cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" />
               {imageEl ? 'Escolher outra imagem' : 'Enviar imagem (JPG, PNG, WebP)'}
@@ -182,9 +182,9 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
 
           {/* Controles de enquadramento / recorte quando uma imagem é carregada */}
           {imageEl && (
-            <div className="space-y-3 rounded-xl bg-surface-container-low dark:bg-[#211f26] p-4 border border-outline-variant/30 dark:border-[#494551]/60">
+            <div className="space-y-3 rounded-xl bg-surface-container-low dark:bg-[#1C2D3B] p-4 border border-outline-variant/30 dark:border-[#2C4457]/60">
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs text-on-surface-variant dark:text-[#cbc4d2]">
+                <div className="flex items-center justify-between text-xs text-on-surface-variant dark:text-[#9AB3C4]">
                   <span className="inline-flex items-center gap-1 font-medium">
                     <ZoomIn className="h-3.5 w-3.5" /> Zoom
                   </span>
@@ -203,7 +203,7 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-on-surface-variant dark:text-[#cbc4d2]">
+                  <label className="text-[11px] font-medium text-on-surface-variant dark:text-[#9AB3C4]">
                     Posição horizontal
                   </label>
                   <input
@@ -216,7 +216,7 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-on-surface-variant dark:text-[#cbc4d2]">
+                  <label className="text-[11px] font-medium text-on-surface-variant dark:text-[#9AB3C4]">
                     Posição vertical
                   </label>
                   <input
@@ -232,13 +232,13 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant/30 dark:border-[#494551]/60">
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant/30 dark:border-[#2C4457]/60">
             {usuario.fotoPerfilUrl ? (
               <button
                 type="button"
                 disabled={saving}
                 onClick={handleRemoverFoto}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-error dark:text-[#ffb4ab] hover:bg-error-container/50 dark:hover:bg-[#93000a]/30 transition cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-error dark:text-[#F28D6E] hover:bg-error-container/50 dark:hover:bg-[#6E1C07]/30 transition cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Deixar sem foto
@@ -253,7 +253,7 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-2 rounded-lg border border-outline-variant/50 dark:border-[#494551] text-xs font-medium text-on-surface-variant dark:text-[#cbc4d2] hover:bg-surface-container dark:hover:bg-[#2b2930] transition cursor-pointer"
+                className="px-3.5 py-2 rounded-lg border border-outline-variant/50 dark:border-[#2C4457] text-xs font-medium text-on-surface-variant dark:text-[#9AB3C4] hover:bg-surface-container dark:hover:bg-[#203342] transition cursor-pointer"
               >
                 Fechar
               </button>
@@ -262,7 +262,7 @@ export const ProfilePhotoModal: React.FC<ProfilePhotoModalProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={handleSalvarFoto}
-                  className="px-4 py-2 rounded-lg bg-primary hover:opacity-90 dark:bg-primary-container text-on-primary text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-lg bg-primary hover:bg-primary-container text-on-primary text-xs font-semibold transition cursor-pointer disabled:opacity-50"
                 >
                   {saving ? 'Salvando...' : 'Salvar foto'}
                 </button>

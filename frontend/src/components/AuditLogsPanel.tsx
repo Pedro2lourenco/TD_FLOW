@@ -20,7 +20,7 @@ const ACAO_BADGE: Record<AcaoLog, string> = {
   CRIACAO:
     'bg-primary-fixed text-on-primary-fixed dark:bg-primary/35 dark:text-inverse-primary',
   ATUALIZACAO:
-    'bg-surface-container-highest text-on-surface dark:bg-[#2b2930] dark:text-[#e6e0e9]',
+    'bg-surface-container-highest text-on-surface dark:bg-[#203342] dark:text-[#F0F5F8]',
   MUDANCA_STATUS:
     'bg-secondary-container text-on-secondary-container dark:bg-secondary/35 dark:text-secondary-fixed',
   MUDANCA_AMBIENTE:
@@ -32,7 +32,7 @@ const ACAO_BADGE: Record<AcaoLog, string> = {
   SYNC_ARTIA_SUCESSO:
     'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300',
   SYNC_ARTIA_ERRO:
-    'bg-error-container text-on-error-container dark:bg-[#93000a]/45 dark:text-[#ffdad6]',
+    'bg-error-container text-on-error-container dark:bg-[#6E1C07]/45 dark:text-[#FAD4C8]',
   APONTAMENTO_HORAS_ARTIA:
     'bg-tertiary-fixed text-on-tertiary-fixed dark:bg-tertiary/35 dark:text-tertiary-fixed',
 };
@@ -67,17 +67,17 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
   }, [atividadeSelecionada?.id, usuarioId, acao]);
 
   return (
-    <div className="bg-surface-container-lowest dark:bg-[#1d1b20] rounded-xl border border-outline-variant/40 dark:border-[#494551]/60 shadow-sm overflow-hidden">
-      <div className="p-5 border-b border-outline-variant/30 dark:border-[#494551]/60 bg-surface-container-low dark:bg-[#211f26] flex flex-wrap items-center justify-between gap-4">
+    <div className="bg-surface-container-lowest dark:bg-[#15232F] rounded-xl border border-outline-variant/40 dark:border-[#2C4457]/60 shadow-sm overflow-hidden">
+      <div className="p-5 border-b border-outline-variant/30 dark:border-[#2C4457]/60 bg-surface-container-low dark:bg-[#1C2D3B] flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-lg bg-primary text-on-primary flex items-center justify-center">
             <History className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-on-surface dark:text-[#e6e0e9]">
+            <h2 className="text-sm font-bold text-on-surface dark:text-[#F0F5F8]">
               Auditoria Imutável (AtividadeLog)
             </h2>
-            <p className="text-xs text-on-surface-variant dark:text-[#cbc4d2]">
+            <p className="text-xs text-on-surface-variant dark:text-[#9AB3C4]">
               Histórico completo de alterações, trocas de ambiente, commits e integrações Artia.
             </p>
           </div>
@@ -99,7 +99,7 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
           <select
             value={usuarioId}
             onChange={(e) => setUsuarioId(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-outline-variant/50 dark:border-[#494551] bg-surface-container-lowest dark:bg-[#141218] text-xs text-on-surface dark:text-[#e6e0e9]"
+            className="px-3 py-1.5 rounded-lg border border-outline-variant/50 dark:border-[#2C4457] bg-surface-container-lowest dark:bg-[#0E1922] text-xs text-on-surface dark:text-[#F0F5F8]"
           >
             <option value="">Todos os usuários</option>
             {equipe.map((u) => (
@@ -112,7 +112,7 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
           <select
             value={acao}
             onChange={(e) => setAcao(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-outline-variant/50 dark:border-[#494551] bg-surface-container-lowest dark:bg-[#141218] text-xs text-on-surface dark:text-[#e6e0e9]"
+            className="px-3 py-1.5 rounded-lg border border-outline-variant/50 dark:border-[#2C4457] bg-surface-container-lowest dark:bg-[#0E1922] text-xs text-on-surface dark:text-[#F0F5F8]"
           >
             <option value="">Todas as ações</option>
             {(Object.keys(ACAO_LOG_LABELS) as AcaoLog[]).map((k) => (
@@ -124,7 +124,7 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
 
           <button
             onClick={carregarLogs}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-outline-variant/50 dark:border-[#494551] bg-surface-container-lowest dark:bg-[#141218] hover:bg-surface-container dark:hover:bg-[#2b2930] text-xs font-medium text-on-surface dark:text-[#e6e0e9] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-outline-variant/50 dark:border-[#2C4457] bg-surface-container-lowest dark:bg-[#0E1922] hover:bg-surface-container dark:hover:bg-[#203342] text-xs font-medium text-on-surface dark:text-[#F0F5F8] cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Atualizar
@@ -132,7 +132,7 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
         </div>
       </div>
 
-      <div className="divide-y divide-outline-variant/25 dark:divide-[#494551]/50">
+      <div className="divide-y divide-outline-variant/25 dark:divide-[#2C4457]/50">
         {loading ? (
           <div className="p-10 text-center text-xs text-outline">
             Carregando logs de auditoria...
@@ -145,7 +145,7 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
           logs.map((log) => (
             <div
               key={log.id}
-              className="p-4 hover:bg-surface-container-low/70 dark:hover:bg-[#211f26]/60 transition"
+              className="p-4 hover:bg-surface-container-low/70 dark:hover:bg-[#1C2D3B]/60 transition"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -155,13 +155,13 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
                     {ACAO_LOG_LABELS[log.acao]}
                   </span>
                   {log.atividade && (
-                    <span className="text-sm font-semibold text-on-surface dark:text-[#e6e0e9]">
+                    <span className="text-sm font-semibold text-on-surface dark:text-[#F0F5F8]">
                       {log.atividade.titulo}
                     </span>
                   )}
                 </div>
-                <span className="text-xs text-outline dark:text-[#cbc4d2]">
-                  <strong className="text-on-surface dark:text-[#e6e0e9]">
+                <span className="text-xs text-outline dark:text-[#9AB3C4]">
+                  <strong className="text-on-surface dark:text-[#F0F5F8]">
                     {log.usuario.nome}
                   </strong>{' '}
                   • <span className="tabular-nums">{formatDateTime(log.criadoEm)}</span>
@@ -170,11 +170,11 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
                 {log.valorAnterior && (
-                  <div className="rounded-lg bg-surface-container-low dark:bg-[#141218] border border-outline-variant/30 dark:border-[#494551]/60 p-2.5 overflow-x-auto">
+                  <div className="rounded-lg bg-surface-container-low dark:bg-[#0E1922] border border-outline-variant/30 dark:border-[#2C4457]/60 p-2.5 overflow-x-auto">
                     <span className="block font-semibold text-outline mb-1">
                       Valor anterior
                     </span>
-                    <pre className="text-on-surface-variant dark:text-[#cbc4d2] whitespace-pre-wrap break-all font-mono text-[11px]">
+                    <pre className="text-on-surface-variant dark:text-[#9AB3C4] whitespace-pre-wrap break-all font-mono text-[11px]">
                       {JSON.stringify(log.valorAnterior, null, 2)}
                     </pre>
                   </div>
@@ -184,7 +184,7 @@ export const AuditLogsPanel: React.FC<AuditLogsPanelProps> = ({
                     <span className="block font-semibold text-primary dark:text-inverse-primary mb-1">
                       Valor novo
                     </span>
-                    <pre className="text-on-surface dark:text-[#e6e0e9] whitespace-pre-wrap break-all font-mono text-[11px]">
+                    <pre className="text-on-surface dark:text-[#F0F5F8] whitespace-pre-wrap break-all font-mono text-[11px]">
                       {JSON.stringify(log.valorNovo, null, 2)}
                     </pre>
                   </div>

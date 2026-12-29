@@ -132,7 +132,7 @@ TD_FLOW/
 
 1. **SSL/TLS obrigatório no banco**: `env.ts` rejeita inicialização caso `DATABASE_URL` não contenha `sslmode=require`, `verify-ca` ou `verify-full`.
 2. **Segredos apenas no backend**: `DATABASE_URL`, `JWT_SECRET` e `ARTIA_API_TOKEN` existem apenas no backend via `.env` (nunca expostos no frontend nem versionados).
-3. **Menor privilégio no PostgreSQL**: script pronto em [least_privilege.sql](file:///c:/Users/samue/Downloads/TD_FLOW/backend/prisma/least_privilege.sql) concedendo apenas `SELECT/INSERT/UPDATE/DELETE` em `usuarios`/`atividades` e apenas `SELECT/INSERT` na tabela imutável `atividade_logs`.
+3. **Menor privilégio no PostgreSQL**: script pronto em [least_privilege.sql](file:///c:/Users/samue/Downloads/TD_FLOW/backend/prisma/least_privilege.sql) concedendo apenas `SELECT/INSERT/UPDATE` em `usuarios`/`atividades` e apenas `SELECT/INSERT` na tabela imutável `atividade_logs`.
 4. **Isolamento RBAC no backend**: rotas de `atividades` forçam `where.responsavelId = req.user.id` para `COLABORADOR`, retornando `403 Forbidden` em tentativas de acesso a registros de terceiros; `/api/logs` e `/api/usuarios` exigem `TECH_LEAD`.
 5. **Senhas seguras**: hash `bcryptjs` com 12 rounds e comparação constante para mitigar timing attacks.
 6. **Validação estrita de URLs**: links de Artia, GLPI e Commit aceitam exclusivamente URLs válidas iniciadas por `https://`.

@@ -4,12 +4,19 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import bcrypt from 'bcryptjs';
 
 process.env.DATABASE_URL = 'postgresql://teste:teste@127.0.0.1:1/inexistente?sslmode=require';
 process.env.JWT_SECRET = 'segredo-de-teste-com-mais-de-32-caracteres-123456';
 process.env.NODE_ENV = 'test';
 process.env.TRUST_PROXY = '0';
 process.env.ARTIA_ACCOUNT_ID = '123';
+// O .env real também é carregado: sem isto os testes usariam as credenciais de produção do Artia e do GLPI
+process.env.ARTIA_API_URL = 'http://127.0.0.1:1/graphql';
+process.env.GLPI_API_URL = 'http://127.0.0.1:1/apirest.php';
+for (const nome of ['ARTIA_API_TOKEN', 'ARTIA_CLIENT_ID', 'ARTIA_CLIENT_SECRET', 'GLPI_APP_TOKEN', 'GLPI_USER_TOKEN']) {
+  process.env[nome] = '';
+}
 process.env.GLPI_WEB_URL = 'https://glpi.exemplo.local';
 process.env.SMTP_HOST = '';
 // Os testes do modo somente leitura ligam a trava só durante o próprio teste (env.ARTIA_READ_ONLY)
@@ -20,6 +27,7 @@ const OUTRO = { id: '22222222-2222-4222-8222-222222222222', perfil: 'COLABORADOR
 const TV = { id: '33333333-3333-4333-8333-333333333333', perfil: 'TV' };
 const LEAD = { id: '66666666-6666-4666-8666-666666666666', perfil: 'TECH_LEAD' };
 const USUARIOS = [COLAB, OUTRO, TV, LEAD];
+const EMAIL_COM_CONTA = 'com-conta@t.local';
 const ATIVIDADE_DO_OUTRO = '44444444-4444-4444-8444-444444444444';
 const ATIVIDADE_ALOCADA_COLAB = '77777777-7777-4777-8777-777777777777';
 
@@ -71,6 +79,10 @@ before(async () => {
     atividadeLog: {
       create: registra('atividadeLog.create', () => ({ id: 'log-1' })),
     },
+    tokenCadastro: {
+      updateMany: registra('tx.tokenCadastro.updateMany', () => ({ count: 0 })),
+      create: registra('tx.tokenCadastro.create', () => ({ id: 'token-1' })),
+    },
   };
   Object.assign(prisma, {
     $transaction: registra('$transaction', async (fn: (tx: typeof txMock) => Promise<unknown>) =>
@@ -78,6 +90,9 @@ before(async () => {
     ),
     usuario: {
       findUnique: registra('usuario.findUnique', ({ where }) => {
+        if (where.email === EMAIL_COM_CONTA) {
+          return { ...COLAB, nome: 'Teste', email: where.email, ativo: true, senhaHash: bcrypt.hashSync('senha-certa', 4) };
+        }
         const u = USUARIOS.find((x) => x.id === where.id);
         return u ? { ...u, nome: 'Teste', email: `${u.id}@t.local`, ativo: true } : null;
       }),
@@ -1272,4 +1287,289 @@ test('POST /api/paineis/:id/pendencias rejeita links não-HTTPS (ex.: javascript
   );
   assert.equal(rJs.status, 400);
   assert.equal(rHttp.status, 400);
+});
+
+const postJson = (caminho: string, body: unknown) =>
+  fetch(`${base}${caminho}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+test('falhas de login em uma conta não bloqueiam as outras, e logins corretos não contam', async () => {
+  const falhar = (email: string) => postJson('/api/auth/login', { email, senha: '1' });
+  for (let i = 0; i < 10; i++) assert.equal((await falhar('alvo@t.local')).status, 400);
+  assert.equal((await falhar('ALVO@t.local ')).status, 429);
+  assert.equal((await falhar('colega@t.local')).status, 400);
+
+  for (let i = 0; i < 12; i++) {
+    const res = await postJson('/api/auth/login', { email: EMAIL_COM_CONTA, senha: 'senha-certa' });
+    assert.equal(res.status, 200);
+  }
+});
+
+test('limite de login agrupa endereços IPv6 da mesma faixa', async () => {
+  const { default: express } = await import('express');
+  const { loginRateLimiter } = await import('../src/middleware/rateLimit');
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json());
+  app.post('/', ...loginRateLimiter, (_req, res) => void res.status(401).end());
+  const s = app.listen(0);
+  try {
+    const url = `http://127.0.0.1:${(s.address() as AddressInfo).port}/`;
+    const tentar = async (ip: string) =>
+      (
+        await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+          body: JSON.stringify({ email: 'v6@t.local' }),
+        })
+      ).status;
+    for (let i = 1; i <= 10; i++) assert.equal(await tentar(`2001:db8:0:1::${i.toString(16)}`), 401);
+    assert.equal(await tentar('2001:db8:0:1::ff'), 429);
+    assert.equal(await tentar('2001:db8:ffff:1::1'), 401);
+  } finally {
+    s.close();
+  }
+});
+
+test('pedido de cadastro responde igual para e-mail com e sem conta, e só o sem conta gera código', async () => {
+  codigoAtivo = null;
+  const avisos: string[] = [];
+  const original = console.warn;
+  console.warn = (msg: string) => void avisos.push(msg);
+  try {
+    const pedir = async (email: string) => {
+      const res = await postJson('/api/auth/register/request-token', { nome: 'Fulano', email });
+      const { expiraEm, ...corpo } = (await res.json()) as Record<string, unknown>;
+      return { status: res.status, corpo, temExpiracao: typeof expiraEm };
+    };
+    const semConta = await pedir('sem-conta@t.local');
+    const comConta = await pedir(EMAIL_COM_CONTA);
+    assert.equal(semConta.status, 201);
+    assert.deepEqual(comConta, semConta);
+    assert.match(avisos[0], /\d{6}/);
+    assert.match(avisos[1], /já tem conta/);
+    assert.doesNotMatch(avisos[1], /\d{6}/);
+  } finally {
+    console.warn = original;
+  }
+});
+
+test('nome com quebra de linha é recusado no cadastro (não forja linhas no e-mail de aprovação)', async () => {
+  const res = await postJson('/api/auth/register/request-token', {
+    nome: 'João\nPerfil solicitado: outro',
+    email: 'quebra@t.local',
+  });
+  assert.equal(res.status, 400);
+});
+
+test('nome igual ao de um colega não assume a identidade dele no Artia', async () => {
+  const { encontrarUsuarioArtiaNaLista } = await import('../src/services/artia.service');
+  const lista = [{ id: '1', userId: 7, name: 'Maria Souza', email: 'maria@emp.local' }];
+  assert.equal(
+    encontrarUsuarioArtiaNaLista(lista, { nome: 'Maria Souza', email: 'outra@emp.local' }),
+    undefined
+  );
+});
+
+test('eventos em tempo real fecham no logout, na troca de perfil e quando o token expira', async () => {
+  const { prisma } = await import('../src/lib/prisma');
+  const { default: jwt } = await import('jsonwebtoken');
+  Object.assign(prisma.usuario, {
+    update: async ({ where, data }: any) => ({ id: where.id, ...data }),
+  });
+  const fechou = async (cookie: string, acao: () => Promise<unknown>) => {
+    const res = await fetch(`${base}/api/events`, { headers: { Cookie: cookie } });
+    const leitor = res.body!.getReader();
+    await leitor.read(); // evento "connected"
+    await acao();
+    let limite: NodeJS.Timeout;
+    const resultado = await Promise.race([
+      leitor.read().then((r) => r.done),
+      new Promise<boolean>((r) => (limite = setTimeout(() => r(false), 4000))),
+    ]);
+    clearTimeout(limite!);
+    await leitor.cancel();
+    return resultado;
+  };
+  // Expiração própria: sign() no mesmo segundo repetiria o token já revogado por outro teste
+  const cookieDe = (u: { id: string }, expiresIn: number) =>
+    `flowsync_session=${jwt.sign({ sub: u.id }, process.env.JWT_SECRET!, { expiresIn })}`;
+
+  const deLogout = cookieDe(COLAB, 1234);
+  assert.equal(
+    await fechou(deLogout, () =>
+      fetch(`${base}/api/auth/logout`, { method: 'POST', headers: { Cookie: deLogout } })
+    ),
+    true
+  );
+  assert.equal(
+    await fechou(cookieDe(OUTRO, 1234), () =>
+      fetch(
+        `${base}/api/usuarios/${OUTRO.id}/perfil`,
+        comoUsuario(LEAD, { method: 'PATCH', body: JSON.stringify({ perfil: 'COLABORADOR' }) })
+      )
+    ),
+    true
+  );
+  assert.equal(await fechou(cookieDe(COLAB, 2), async () => {}), true);
+});
+
+test('painéis: vínculo protegido, regra de Produção completa e dados de terceiros ocultos', async () => {
+  const { prisma } = await import('../src/lib/prisma');
+  const painelId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const pendenciaId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const atividade = {
+    id: ATIVIDADE_DO_OUTRO,
+    titulo: 'Atividade do outro',
+    tipo: 'PAINEL',
+    status: 'ANDAMENTO',
+    responsavelId: OUTRO.id,
+    participantes: [],
+  };
+  const pendencia: any = { id: pendenciaId, painelId, pendente: true, chamadoMudanca: '#1', atividadeId: null, atividadeRef: '#12345678', atividade: null };
+  const painel: any = { id: painelId, estado: 'VALIDACAO', atividadeId: atividade.id, atividadeRef: null, atividade, pendencias: [{ ...pendencia, atividade }] };
+  let includeListagem: any;
+  const modelos = {
+    painel: {
+      findMany: async (arg: any) => ((includeListagem = arg.include), [painel]),
+      findUnique: async () => painel,
+      findUniqueOrThrow: async () => painel,
+      update: async ({ data }: any) => Object.assign(painel, data),
+    },
+    painelPendencia: {
+      findFirst: async () => ({ ...pendencia }),
+      count: async () => 0,
+      update: async ({ data }: any) => Object.assign(pendencia, data),
+    },
+    painelLog: { create: async () => ({}) },
+  };
+  const transacaoOriginal = prisma.$transaction;
+  Object.assign(prisma, modelos, { $transaction: async (fn: any) => fn(modelos) });
+  const editar = (u: { id: string; perfil: string }, body: unknown) =>
+    fetch(
+      `${base}/api/paineis/${painelId}/pendencias/${pendenciaId}`,
+      comoUsuario(u, { method: 'PATCH', body: JSON.stringify(body) })
+    );
+  const fetchOriginal = globalThis.fetch;
+  try {
+    // Listagem: sem logs para ninguém, e título só para quem atua na atividade
+    const listar = async (u: { id: string; perfil: string }) => {
+      const res = await fetch(`${base}/api/paineis`, comoUsuario(u));
+      return ((await res.json()) as any).paineis[0];
+    };
+    const visaoColab = await listar(COLAB);
+    assert.equal(includeListagem.logs, undefined);
+    assert.equal(visaoColab.atividade, null);
+    assert.equal(visaoColab.pendencias[0].atividade, null);
+    const visaoOutro = await listar(OUTRO);
+    assert.equal(visaoOutro.atividade.titulo, 'Atividade do outro');
+    assert.equal('responsavelId' in visaoOutro.atividade, false);
+
+    // COLABORADOR edita o chamado reenviando o mesmo vínculo, mas não o troca nem remove
+    assert.equal((await editar(COLAB, { atividadeRef: null })).status, 403);
+    assert.equal((await editar(COLAB, { atividadeId: ATIVIDADE_ALOCADA_COLAB })).status, 403);
+    assert.equal(
+      (await editar(COLAB, { atividadeId: null, atividadeRef: '#12345678', observacao: 'ok' })).status,
+      200
+    );
+    assert.equal((await editar(LEAD, { atividadeRef: null })).status, 200);
+
+    // Chamado sem vínculo, mas o painel tem uma atividade aberta no Artia: não vai para Produção
+    painel.atividadeRef = '#87654321';
+    painel.atividade = null;
+    let statusArtia = 'Em andamento';
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (String(url).startsWith(base)) return fetchOriginal(url, init);
+      return new Response(
+        JSON.stringify({
+          data: {
+            authenticationByClient: { token: 'x' },
+            showActivity: { id: '87654321', customStatus: { statusName: statusArtia } },
+          },
+        })
+      );
+    }) as typeof fetch;
+    const { env } = await import('../src/config/env');
+    const { resetarCircuitBreakerArtia } = await import('../src/services/artia.service');
+    resetarCircuitBreakerArtia();
+    const tokenOriginal = env.ARTIA_API_TOKEN;
+    env.ARTIA_API_TOKEN = 'token-de-teste';
+    try {
+      assert.equal((await editar(COLAB, { pendente: false })).status, 400);
+      assert.equal(painel.estado, 'VALIDACAO');
+      statusArtia = 'Concluído';
+      assert.equal((await editar(COLAB, { pendente: false })).status, 200);
+      assert.equal(painel.estado, 'PRODUCAO');
+    } finally {
+      env.ARTIA_API_TOKEN = tokenOriginal;
+    }
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    Object.assign(prisma, { $transaction: transacaoOriginal });
+  }
+});
+
+test('apontamentos não carregam a foto (base64) da pessoa em cada lançamento', async () => {
+  chamadas['apontamentoHoras.findMany'] = [];
+  const res = await fetch(`${base}/api/atividades/${ATIVIDADE_ALOCADA_COLAB}/apontamentos`, comoUsuario(LEAD));
+  assert.equal(res.status, 200);
+  const arg = chamadas['apontamentoHoras.findMany'][0] as any;
+  assert.deepEqual(arg.include.usuario.select, { id: true, nome: true, perfil: true });
+});
+
+test('ambiente: banco exige certificado válido, e produção recusa origem http na rede', async () => {
+  const { env, envSchema } = await import('../src/config/env');
+  assert.match(env.DATABASE_URL, /&sslaccept=strict$/);
+  const valido = (extra: Record<string, string>) =>
+    envSchema.safeParse({
+      DATABASE_URL: 'postgresql://u:s@h/db?sslmode=require',
+      JWT_SECRET: 'x'.repeat(40),
+      ...extra,
+    }).success;
+  assert.equal(valido({ DATABASE_URL: 'postgresql://u:s@h/db?sslmode=require&sslaccept=accept_invalid_certs' }), false);
+  assert.equal(valido({ CORS_ORIGIN: 'http://10.0.0.5:5173' }), true);
+  assert.equal(valido({ NODE_ENV: 'production', CORS_ORIGIN: 'http://10.0.0.5:5173' }), false);
+  assert.equal(valido({ NODE_ENV: 'production', CORS_ORIGIN: 'https://10.0.0.5:3333,http://localhost:5173' }), true);
+  assert.equal(valido({ TLS_CERT_PATH: 'c.pem' }), false);
+});
+
+test('busca no Artia: COLABORADOR só pesquisa as atividades em que participa', async () => {
+  const { env } = await import('../src/config/env');
+  const { buscarAtividadesArtia, resetarCircuitBreakerArtia, invalidarCacheArtia } = await import('../src/services/artia.service');
+  const fetchOriginal = globalThis.fetch;
+  const tokenOriginal = env.ARTIA_API_TOKEN;
+  const buscas: any[] = [];
+  globalThis.fetch = (async (_url: any, init: any) => {
+    const body = JSON.parse(init.body);
+    if (body.query.includes('SearchArtiaActivities')) buscas.push(body);
+    return new Response(
+      JSON.stringify({
+        data: {
+          listingOrganizationUsers: [{ id: '1', userId: 7, name: 'Maria', email: 'maria@emp.local' }],
+          listingActivitiesV2: { activities: [{ id: '55', title: 'Minha', folderId: 1 }] },
+        },
+      })
+    );
+  }) as typeof fetch;
+  env.ARTIA_API_TOKEN = 'token-de-teste';
+  resetarCircuitBreakerArtia();
+  invalidarCacheArtia();
+  try {
+    const pessoa = (perfil: any, email: string) => ({ perfil, nome: 'Maria', email });
+    assert.equal((await buscarAtividadesArtia(pessoa('COLABORADOR', 'maria@emp.local'), 'Minha')).length, 1);
+    assert.match(buscas[0].query, /participantUserIds: \$userIds/);
+    assert.deepEqual(buscas[0].variables.userIds, [7]);
+    // Sem usuário correspondente no Artia, nada é pesquisado
+    assert.deepEqual(await buscarAtividadesArtia(pessoa('COLABORADOR', 'fora@emp.local'), 'Minha'), []);
+    assert.equal(buscas.length, 1);
+    await buscarAtividadesArtia(pessoa('TECH_LEAD', 'lead@emp.local'), 'Minha');
+    assert.doesNotMatch(buscas[1].query, /participantUserIds/);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    env.ARTIA_API_TOKEN = tokenOriginal;
+    invalidarCacheArtia();
+  }
 });

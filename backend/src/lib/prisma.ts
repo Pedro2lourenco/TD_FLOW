@@ -8,6 +8,8 @@ const globalForPrisma = globalThis as unknown as {
 export const prisma =
   globalForPrisma.prisma ??
   new PrismaClient({
+    // Usa a URL validada em env.ts, que exige certificado válido
+    datasourceUrl: env.DATABASE_URL,
     log: env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
   });
 

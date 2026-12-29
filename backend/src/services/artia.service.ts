@@ -989,7 +989,8 @@ interface ArtiaActivityV2Node {
   responsible?: { id?: string | number | null; name?: string | null } | null;
 }
 
-// Correspondência estrita: e-mail exato, nome completo exato, ou prefixo apenas para nomes compostos (>= 8 chars)
+// Com e-mail, só o e-mail vale: o nome é escolhido pela própria pessoa no cadastro e permitiria se passar por um colega.
+// Sem e-mail (nomes vindos do próprio Artia ou do .env): nome completo exato, ou prefixo para nomes compostos (>= 8 chars)
 export function encontrarUsuarioArtiaNaLista(
   orgUsers: ArtiaOrgUser[],
   alvo: { email?: string | null; nome: string }
@@ -999,10 +1000,7 @@ export function encontrarUsuarioArtiaNaLista(
   const nomeNorm = normalizeText(alvo.nome);
 
   if (emailNorm) {
-    const byEmail = ativos.find(
-      (u) => (u.email ?? '').trim().toLowerCase() === emailNorm
-    );
-    if (byEmail) return byEmail;
+    return ativos.find((u) => (u.email ?? '').trim().toLowerCase() === emailNorm);
   }
 
   if (!nomeNorm) return undefined;
@@ -1591,23 +1589,32 @@ export function parseArtiaTeamMembers(
 
 /**
  * Busca somente leitura de atividades no Artia por trecho do título (inclui concluídas e pendentes).
+ * COLABORADOR só encontra as atividades em que participa.
  */
 export async function buscarAtividadesArtia(
+  user: { perfil: Perfil; nome: string; email: string },
   termo: string
 ): Promise<Array<{ artiaActivityId: string; titulo: string; statusArtia: string; linkArtia: string }>> {
   const accountId = getConfiguredAccountIdInt();
   const q = termo.trim();
   if (q.length < 2) return [];
 
+  let userIds: number[] | undefined;
+  if (user.perfil === Perfil.COLABORADOR) {
+    const artiaUser = await resolverUsuarioArtia(user);
+    if (!artiaUser) return [];
+    userIds = [artiaUser.userId];
+  }
+
   const res = await callArtiaGraphQL<{
     listingActivitiesV2?: { activities?: ArtiaActivityV2Node[] };
   }>(
     `
-      query SearchArtiaActivities($accountId: Int!, $title: String!) {
+      query SearchArtiaActivities($accountId: Int!, $title: String!${userIds ? ', $userIds: [Int!]' : ''}) {
         listingActivitiesV2(
           accountId: $accountId
           page: 1
-          filter: { title: $title }
+          filter: { title: $title${userIds ? ', participantUserIds: $userIds' : ''} }
         ) {
           activities {
             id
@@ -1620,7 +1627,7 @@ export async function buscarAtividadesArtia(
         }
       }
     `,
-    { accountId, title: q }
+    { accountId, title: q, ...(userIds ? { userIds } : {}) }
   );
 
   return (res.listingActivitiesV2?.activities ?? []).slice(0, 15).map((a) => ({

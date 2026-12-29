@@ -58,7 +58,7 @@ export interface ApontamentoHoras {
   artiaLastSyncAt: string | null;
   artiaSyncError: string | null;
   criadoEm: string;
-  usuario: Pick<Usuario, 'id' | 'nome' | 'perfil' | 'fotoPerfilUrl'>;
+  usuario: Pick<Usuario, 'id' | 'nome' | 'perfil'>;
 }
 
 export interface AtividadeParticipante {
@@ -344,22 +344,6 @@ export interface PainelPendencia {
   criadoPor: Pick<Usuario, 'id' | 'nome' | 'perfil'>;
 }
 
-export interface PainelLog {
-  id: string;
-  painelId: string;
-  usuarioId: string;
-  estadoAnterior: Ambiente | null;
-  estadoNovo: Ambiente;
-  chamadoMudanca: string | null;
-  linkCommit: string | null;
-  linkValidacao: string | null;
-  atividadeId: string | null;
-  atividadeRef: string | null;
-  observacao: string | null;
-  criadoEm: string;
-  usuario: Pick<Usuario, 'id' | 'nome' | 'perfil'>;
-}
-
 export interface Painel {
   id: string;
   projeto: string;
@@ -377,7 +361,6 @@ export interface Painel {
   atividade: Pick<Atividade, 'id' | 'titulo' | 'tipo' | 'status'> | null;
   ultimaAtualizacaoPor: Pick<Usuario, 'id' | 'nome' | 'perfil'> | null;
   pendencias: PainelPendencia[];
-  logs: PainelLog[];
 }
 
 export interface AtividadeLog {

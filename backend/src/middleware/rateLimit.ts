@@ -1,18 +1,36 @@
-import rateLimit from 'express-rate-limit';
+import type { Request } from 'express';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env';
 import { AUTH_COOKIE_NAME } from './auth';
 
-export const loginRateLimiter = rateLimit({
+// Agrupa IPv6 por faixa: uma única conexão tem endereços de sobra para escapar de um limite por endereço
+const chaveIp = (req: Request): string => (req.ip ? ipKeyGenerator(req.ip) : 'unknown');
+
+const opcoesLogin = {
   windowMs: 15 * 60 * 1000, // 15 minutos
-  max: 10, // máximo de 10 tentativas por IP na janela
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
     error:
       'Muitas tentativas de login detectadas. Aguarde 15 minutos antes de tentar novamente.',
   },
-});
+};
+
+// Conta só falhas. O limite baixo é por conta + IP: atrás de um proxy ou NAT todos têm o mesmo IP,
+// e um limite baixo só por IP deixava uma pessoa bloquear o login de todas.
+export const loginRateLimiter = [
+  rateLimit({ ...opcoesLogin, max: 100, keyGenerator: chaveIp }),
+  rateLimit({
+    ...opcoesLogin,
+    max: 10,
+    keyGenerator: (req) => {
+      const email = typeof req.body?.email === 'string' ? req.body.email : '';
+      return `${chaveIp(req)}|${email.trim().toLowerCase().slice(0, 180)}`;
+    },
+  }),
+];
 
 export const registerTokenRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutos
@@ -41,7 +59,7 @@ export const apiRateLimiter = rateLimit({
         // Token inválido cai no limite por IP
       }
     }
-    return req.ip || 'unknown';
+    return chaveIp(req);
   },
   message: {
     error: 'Limite de requisições excedido. Tente novamente em instantes.',

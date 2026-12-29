@@ -1,3 +1,4 @@
+import path from 'node:path';
 import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -26,6 +27,11 @@ export function createApp() {
 
   // Cabeçalhos de segurança HTTP
   app.use(helmet());
+
+  // Em produção a API também entrega o build do frontend: uma só origem, sem o servidor de desenvolvimento do Vite
+  if (env.NODE_ENV === 'production') {
+    app.use(express.static(path.resolve(__dirname, '../../frontend/dist')));
+  }
 
   // CORS restrito às origens autorizadas via variável de ambiente
   const allowedOrigins = env.CORS_ORIGIN.split(',')

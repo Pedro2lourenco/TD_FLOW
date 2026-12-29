@@ -8,6 +8,7 @@ export interface ApprovalTokenEmailInput {
   perfilSolicitado: Perfil;
   codigo: string;
   expiraEm: Date;
+  contaJaExiste: boolean;
 }
 
 export interface EmailDispatchResult {
@@ -51,7 +52,9 @@ export async function enviarTokenAprovacaoCadastro(
     }
     // Apenas fora de produção: registra aviso local para testes sem servidor SMTP
     console.warn(
-      `[FlowSync Cadastro DEV] SMTP não configurado. Código para ${input.solicitanteEmail} (${perfilLabel}) destinado a ${destino}: ${input.codigo} (expira às ${expiraFormatado})`
+      input.contaJaExiste
+        ? `[FlowSync Cadastro DEV] SMTP não configurado. ${input.solicitanteEmail} já tem conta: nenhum código válido foi gerado.`
+        : `[FlowSync Cadastro DEV] SMTP não configurado. Código para ${input.solicitanteEmail} (${perfilLabel}) destinado a ${destino}: ${input.codigo} (expira às ${expiraFormatado})`
     );
     return {
       enviadoPorSmtp: false,
@@ -72,7 +75,9 @@ export async function enviarTokenAprovacaoCadastro(
   await transporter.sendMail({
     from: env.SMTP_FROM,
     to: destino,
-    subject: `[FlowSync] Código de aprovação de cadastro (${perfilLabel})`,
+    subject: input.contaJaExiste
+      ? '[FlowSync] Pedido de cadastro para e-mail que já tem conta'
+      : `[FlowSync] Código de aprovação de cadastro (${perfilLabel})`,
     text: [
       'Uma nova solicitação de criação de conta foi recebida no FlowSync.',
       '',
@@ -80,8 +85,12 @@ export async function enviarTokenAprovacaoCadastro(
       `E-mail: ${input.solicitanteEmail}`,
       `Perfil solicitado: ${perfilLabel}`,
       '',
-      `Código temporário de aprovação: ${input.codigo}`,
-      `Validade: 5 minutos (expira às ${expiraFormatado}).`,
+      ...(input.contaJaExiste
+        ? ['Este e-mail já tem uma conta, por isso nenhum código foi gerado. Oriente a pessoa a entrar com a conta existente.']
+        : [
+            `Código temporário de aprovação: ${input.codigo}`,
+            `Validade: 5 minutos (expira às ${expiraFormatado}).`,
+          ]),
       '',
       'Caso não reconheça esta solicitação, ignore este e-mail — o código expirará automaticamente.',
     ].join('\n'),

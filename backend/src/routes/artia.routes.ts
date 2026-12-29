@@ -1201,7 +1201,7 @@ router.get(
       return;
     }
     try {
-      const atividades = await buscarAtividadesArtia(q);
+      const atividades = await buscarAtividadesArtia(req.user!, q);
       res.json({ atividades });
     } catch (err) {
       const rawMsg =

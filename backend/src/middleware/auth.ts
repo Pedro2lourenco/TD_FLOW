@@ -30,20 +30,22 @@ export const AUTH_COOKIE_NAME = 'flowsync_session';
 // shortcut: em memória, some ao reiniciar a API e não é compartilhada entre instâncias; com mais de uma instância, mover para Redis ou para uma coluna no banco.
 const tokensRevogados = new Map<string, number>();
 
-export function revogarToken(token: string): void {
-  let exp: number | undefined;
+/** Devolve o id do dono do token, ou null se o token não for válido. */
+export function revogarToken(token: string): string | null {
+  let payload: { sub: string; exp?: number };
   try {
     // Só tokens válidos entram: um token forjado não pode encher a memória
-    exp = (jwt.verify(token, env.JWT_SECRET) as { exp?: number }).exp;
+    payload = jwt.verify(token, env.JWT_SECRET) as typeof payload;
   } catch {
-    return;
+    return null;
   }
-  if (!exp) return;
+  if (!payload.exp) return payload.sub;
   const agora = Date.now();
   for (const [t, expiraEm] of tokensRevogados) {
     if (expiraEm <= agora) tokensRevogados.delete(t);
   }
-  tokensRevogados.set(token, exp * 1000);
+  tokensRevogados.set(token, payload.exp * 1000);
+  return payload.sub;
 }
 
 export function signAuthToken(user: Pick<AuthUser, 'id' | 'perfil'>): string {

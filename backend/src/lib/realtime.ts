@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
+import jwt from 'jsonwebtoken';
 import { Perfil } from '@prisma/client';
+import { AUTH_COOKIE_NAME } from '../middleware/auth';
 
 export type RealtimeEventType =
   | 'atividade_atualizada'
@@ -23,6 +25,7 @@ interface RealtimeClient {
 
 const MAX_CONNECTIONS_PER_USER = 5;
 const HEARTBEAT_MS = 25_000;
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 // shortcut: SSE em memória só alcança clientes na mesma instância; com múltiplas instâncias, trocar por Redis Pub/Sub.
 const clients = new Set<RealtimeClient>();
@@ -41,6 +44,18 @@ export function shouldDeliverEvent(
     event.origemUsuarioId === client.userId ||
     event.destinatariosIds.includes(client.userId)
   );
+}
+
+/**
+ * Fecha os eventos abertos do usuário (logout, troca de perfil). Outras sessões ainda válidas
+ * reconectam sozinhas pelo EventSource, já com o perfil atual.
+ */
+export function encerrarConexoesUsuario(userId: string): void {
+  for (const client of Array.from(clients)) {
+    if (client.userId !== userId) continue;
+    clients.delete(client);
+    client.res.end();
+  }
 }
 
 export function addRealtimeClient(req: Request, res: Response): void {
@@ -86,8 +101,17 @@ export function addRealtimeClient(req: Request, res: Response): void {
   }, HEARTBEAT_MS);
   heartbeat.unref?.();
 
+  // authenticate só roda ao conectar: sem isto os eventos continuariam depois de o token expirar
+  const { exp } = jwt.decode(req.cookies[AUTH_COOKIE_NAME]) as { exp: number };
+  const expiracao = setTimeout(() => {
+    clients.delete(client);
+    res.end();
+  }, Math.min(exp * 1000 - Date.now(), MAX_TIMEOUT_MS));
+  expiracao.unref?.();
+
   req.on('close', () => {
     clearInterval(heartbeat);
+    clearTimeout(expiracao);
     clients.delete(client);
   });
 }

@@ -923,7 +923,7 @@ router.get(
       },
       include: {
         usuario: {
-          select: { id: true, nome: true, perfil: true, fotoPerfilUrl: true },
+          select: { id: true, nome: true, perfil: true },
         },
       },
       orderBy: [{ dataApontamento: 'desc' }, { criadoEm: 'desc' }],
@@ -1154,7 +1154,7 @@ router.post(
         where: { id: criado.id },
         include: {
           usuario: {
-            select: { id: true, nome: true, perfil: true, fotoPerfilUrl: true },
+            select: { id: true, nome: true, perfil: true },
           },
         },
       });
@@ -1275,7 +1275,7 @@ router.post(
       where: { id: apontamento.id },
       include: {
         usuario: {
-          select: { id: true, nome: true, perfil: true, fotoPerfilUrl: true },
+          select: { id: true, nome: true, perfil: true },
         },
       },
     });

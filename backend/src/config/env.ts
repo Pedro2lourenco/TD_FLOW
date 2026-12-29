@@ -6,7 +6,15 @@ import { z } from 'zod';
 dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-const envSchema = z.object({
+/** Origens sem criptografia fora desta máquina: senha e cookie de sessão passariam abertos na rede. */
+export function origensHttpNaRede(corsOrigin: string): string[] {
+  return corsOrigin
+    .split(',')
+    .map((o) => o.trim())
+    .filter((o) => /^http:\/\//i.test(o) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(o));
+}
+
+export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3333),
   DATABASE_URL: z
@@ -18,7 +26,13 @@ const envSchema = z.object({
         url.includes('sslmode=verify-ca') ||
         url.includes('sslmode=verify-full'),
       'DATABASE_URL deve exigir conexão SSL/TLS (ex.: sslmode=require)'
-    ),
+    )
+    .refine(
+      (url) => !url.includes('sslaccept=accept_invalid_certs'),
+      'DATABASE_URL não pode aceitar certificado inválido (sslaccept=accept_invalid_certs)'
+    )
+    // O padrão do Prisma é aceitar qualquer certificado, o que permite interceptar a conexão
+    .transform((url) => (url.includes('sslaccept=') ? url : `${url}&sslaccept=strict`)),
   JWT_SECRET: z
     .string()
     .min(32, 'JWT_SECRET deve ter pelo menos 32 caracteres')
@@ -28,6 +42,9 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
   // Nº de proxies reversos confiáveis na frente da API (0 = acesso direto). Valor errado permite falsificar o IP no rate limit.
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+  // Certificado e chave (PEM) para a própria API servir HTTPS, sem proxy reverso
+  TLS_CERT_PATH: z.string().optional().default(''),
+  TLS_KEY_PATH: z.string().optional().default(''),
 
   // Aprovação de criação de conta (token de 5 min) e convite restrito TECH_LEAD
   ADMIN_APPROVAL_EMAIL: z
@@ -71,6 +88,21 @@ const envSchema = z.object({
   GLPI_APP_TOKEN: z.string().optional().default(''),
   GLPI_USER_TOKEN: z.string().optional().default(''),
   GLPI_SYNC_TIMEOUT_MS: z.coerce.number().int().positive().default(8000),
+}).superRefine((v, ctx) => {
+  if (Boolean(v.TLS_CERT_PATH) !== Boolean(v.TLS_KEY_PATH)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['TLS_CERT_PATH'],
+      message: 'TLS_CERT_PATH e TLS_KEY_PATH devem ser definidos juntos',
+    });
+  }
+  if (v.NODE_ENV === 'production' && origensHttpNaRede(v.CORS_ORIGIN).length > 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['CORS_ORIGIN'],
+      message: 'em produção, só use origens https:// (http:// apenas para localhost)',
+    });
+  }
 });
 
 const parsed = envSchema.safeParse(process.env);

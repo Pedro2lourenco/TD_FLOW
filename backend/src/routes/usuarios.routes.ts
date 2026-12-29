@@ -3,6 +3,7 @@ import { Perfil } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { asyncHandler, isValidUuid } from '../lib/asyncHandler';
+import { encerrarConexoesUsuario } from '../lib/realtime';
 import { authenticate, requireRole } from '../middleware/auth';
 
 const router = Router();
@@ -96,6 +97,8 @@ router.patch(
         fotoPerfilUrl: true,
       },
     });
+
+    encerrarConexoesUsuario(atualizado.id);
 
     console.info(
       '[FlowSync Security Audit]',

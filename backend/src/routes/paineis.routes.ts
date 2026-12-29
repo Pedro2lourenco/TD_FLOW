@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { Ambiente, Perfil } from '@prisma/client';
+import { Ambiente, Perfil, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
@@ -79,28 +79,71 @@ const atualizarPendenciaSchema = z.object({
   observacao: z.string().trim().max(2000).nullable().optional(),
 });
 
+const ATIVIDADE_SELECT = {
+  id: true,
+  titulo: true,
+  tipo: true,
+  status: true,
+  responsavelId: true,
+  participantes: { select: { usuarioId: true } },
+};
+
 const PAINEL_INCLUDE = {
-  atividade: {
-    select: { id: true, titulo: true, tipo: true, status: true },
-  },
+  atividade: { select: ATIVIDADE_SELECT },
   ultimaAtualizacaoPor: {
     select: { id: true, nome: true, perfil: true },
   },
   pendencias: {
     orderBy: [{ pendente: 'desc' as const }, { criadoEm: 'desc' as const }],
     include: {
-      atividade: { select: { id: true, titulo: true, tipo: true, status: true } },
+      atividade: { select: ATIVIDADE_SELECT },
       criadoPor: { select: { id: true, nome: true, perfil: true } },
     },
   },
-  logs: {
-    take: 15,
-    orderBy: { criadoEm: 'desc' as const },
-    include: {
-      usuario: { select: { id: true, nome: true, perfil: true } },
-    },
-  },
 };
+
+type PainelCompleto = Prisma.PainelGetPayload<{ include: typeof PAINEL_INCLUDE }>;
+
+// COLABORADOR só recebe os dados das atividades em que atua, como em /api/atividades
+function painelParaResposta(painel: PainelCompleto, user: { id: string; perfil: Perfil }) {
+  const filtrar = (atividade: PainelCompleto['atividade']) => {
+    if (!atividade) return null;
+    const { responsavelId, participantes, ...dados } = atividade;
+    const podeVer =
+      user.perfil !== Perfil.COLABORADOR ||
+      responsavelId === user.id ||
+      participantes.some((p) => p.usuarioId === user.id);
+    return podeVer ? dados : null;
+  };
+  return {
+    ...painel,
+    atividade: filtrar(painel.atividade),
+    pendencias: painel.pendencias.map((pd) => ({ ...pd, atividade: filtrar(pd.atividade) })),
+  };
+}
+
+/** Devolve o erro a responder se alguma atividade vinculada não estiver concluída no Artia. */
+async function erroAtividadesArtiaAbertas(
+  refs: Array<string | null | undefined>
+): Promise<{ status: number; error: string } | null> {
+  const artiaIds = extrairIdsArtiaDeReferencias(refs);
+  if (artiaIds.length === 0) return null;
+  try {
+    const check = await verificarAtividadesArtiaConcluidas(artiaIds);
+    if (check.todasConcluidas) return null;
+    const lista = check.pendentes.map((a) => `#${a.id} (${a.status})`).join(', ');
+    return {
+      status: 400,
+      error: `Finalize primeiro no Artia as atividades em aberto: ${lista}.`,
+    };
+  } catch {
+    return {
+      status: 502,
+      error:
+        'Não foi possível confirmar no Artia se as atividades vinculadas foram finalizadas. Tente novamente.',
+    };
+  }
+}
 
 async function validarAtividadeVinculada(
   atividadeId: string | null | undefined,
@@ -153,7 +196,10 @@ router.get(
         ? `https://app.artia.com/a/${artiaAccountId}`
         : null;
 
-    res.json({ paineis, artiaBaseUrl });
+    res.json({
+      paineis: paineis.map((p) => painelParaResposta(p, req.user!)),
+      artiaBaseUrl,
+    });
   })
 );
 
@@ -203,26 +249,10 @@ router.patch(
           pd.atividade?.linkArtia,
         ]),
       ];
-      const artiaIds = extrairIdsArtiaDeReferencias(refs);
-      if (artiaIds.length > 0) {
-        try {
-          const check = await verificarAtividadesArtiaConcluidas(artiaIds);
-          if (!check.todasConcluidas) {
-            const lista = check.pendentes
-              .map((a) => `#${a.id} (${a.status})`)
-              .join(', ');
-            res.status(400).json({
-              error: `Não é possível mudar para Produção: finalize primeiro no Artia as atividades em aberto: ${lista}.`,
-            });
-            return;
-          }
-        } catch {
-          res.status(502).json({
-            error:
-              'Não foi possível confirmar no Artia se as atividades vinculadas foram finalizadas. Tente novamente.',
-          });
-          return;
-        }
+      const erroArtia = await erroAtividadesArtiaAbertas(refs);
+      if (erroArtia) {
+        res.status(erroArtia.status).json({ error: erroArtia.error });
+        return;
       }
     }
 
@@ -258,13 +288,13 @@ router.patch(
         },
       });
 
-      return tx.painel.findUnique({
+      return tx.painel.findUniqueOrThrow({
         where: { id: existente.id },
         include: PAINEL_INCLUDE,
       });
     });
 
-    res.json({ painel: atualizado });
+    res.json({ painel: painelParaResposta(atualizado, user) });
   })
 );
 
@@ -360,13 +390,13 @@ router.post(
         },
       });
 
-      return tx.painel.findUnique({
+      return tx.painel.findUniqueOrThrow({
         where: { id: existente.id },
         include: PAINEL_INCLUDE,
       });
     });
 
-    res.status(201).json({ painel: atualizado });
+    res.status(201).json({ painel: painelParaResposta(atualizado, user) });
   })
 );
 
@@ -401,38 +431,47 @@ router.patch(
       return;
     }
 
-    // Ao concluir um chamado, valida no Artia se a atividade vinculada já foi finalizada
-    if (parsed.data.pendente === false) {
-      const artiaIds = extrairIdsArtiaDeReferencias([
-        pendencia.atividadeRef,
-        pendencia.atividade?.linkArtia,
-      ]);
-      if (artiaIds.length > 0) {
-        try {
-          const check = await verificarAtividadesArtiaConcluidas(artiaIds);
-          if (!check.todasConcluidas) {
-            const lista = check.pendentes
-              .map((a) => `#${a.id} (${a.status})`)
-              .join(', ');
-            res.status(400).json({
-              error: `Não é possível concluir o chamado: finalize primeiro no Artia a atividade ${lista}.`,
-            });
-            return;
-          }
-        } catch {
-          res.status(502).json({
-            error:
-              'Não foi possível confirmar no Artia se a atividade vinculada foi finalizada. Tente novamente.',
-          });
-          return;
-        }
-      }
+    // O vínculo decide se o Artia é conferido: se um COLABORADOR pudesse tirá-lo, pularia a regra de Produção
+    const temVinculo = Boolean(pendencia.atividadeId || pendencia.atividadeRef);
+    const mudouVinculo =
+      (parsed.data.atividadeId !== undefined &&
+        (parsed.data.atividadeId ?? null) !== pendencia.atividadeId) ||
+      (parsed.data.atividadeRef !== undefined &&
+        (parsed.data.atividadeRef || null) !== pendencia.atividadeRef);
+    if (user.perfil === Perfil.COLABORADOR && temVinculo && mudouVinculo) {
+      res.status(403).json({
+        error: 'Apenas Tech Lead pode trocar ou remover a atividade vinculada a um chamado.',
+      });
+      return;
     }
 
-    const painelAtual = await prisma.painel.findUnique({ where: { id } });
+    const painelAtual = await prisma.painel.findUnique({
+      where: { id },
+      include: { atividade: { select: { linkArtia: true } } },
+    });
     if (!painelAtual) {
       res.status(404).json({ error: 'Painel não encontrado.' });
       return;
+    }
+
+    // Concluir o último chamado leva o painel a Produção: aí valem também os vínculos do próprio painel
+    let podeIrParaProducao = false;
+    if (parsed.data.pendente === false) {
+      const outrosPendentes = await prisma.painelPendencia.count({
+        where: { painelId: id, pendente: true, id: { not: pendenciaId } },
+      });
+      podeIrParaProducao = outrosPendentes === 0;
+      const erroArtia = await erroAtividadesArtiaAbertas([
+        pendencia.atividadeRef,
+        pendencia.atividade?.linkArtia,
+        ...(podeIrParaProducao
+          ? [painelAtual.atividadeRef, painelAtual.atividade?.linkArtia]
+          : []),
+      ]);
+      if (erroArtia) {
+        res.status(erroArtia.status).json({ error: erroArtia.error });
+        return;
+      }
     }
 
     let chamadoFinal = pendencia.chamadoMudanca;
@@ -448,7 +487,10 @@ router.patch(
     }
 
     let atividadeIdFinal = pendencia.atividadeId;
-    if (parsed.data.atividadeId !== undefined) {
+    if (
+      parsed.data.atividadeId !== undefined &&
+      (parsed.data.atividadeId ?? null) !== pendencia.atividadeId
+    ) {
       const atvCheck = await validarAtividadeVinculada(parsed.data.atividadeId, user);
       if (!atvCheck.ok) {
         res.status(atvCheck.status).json({ error: atvCheck.error });
@@ -502,9 +544,9 @@ router.patch(
       });
       const novoEstado =
         parsed.data.pendente !== undefined
-          ? restantes > 0
-            ? Ambiente.VALIDACAO
-            : Ambiente.PRODUCAO
+          ? restantes === 0 && podeIrParaProducao
+            ? Ambiente.PRODUCAO
+            : Ambiente.VALIDACAO
           : painelAtual.estado;
 
       await tx.painel.update({
@@ -540,13 +582,13 @@ router.patch(
         },
       });
 
-      return tx.painel.findUnique({
+      return tx.painel.findUniqueOrThrow({
         where: { id },
         include: PAINEL_INCLUDE,
       });
     });
 
-    res.json({ painel: atualizado });
+    res.json({ painel: painelParaResposta(atualizado, user) });
   })
 );
 

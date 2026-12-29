@@ -84,7 +84,7 @@ TD_FLOW/
 ## Configuração e Execução Local
 
 ### Pré-requisitos
-- **Node.js 20+** (recomendado v24)
+- **Node.js 22.24.0+**, ou 24.24.0+ na linha 24 (versões anteriores têm falhas de segurança conhecidas)
 - Banco **PostgreSQL online** com SSL/TLS habilitado (ex.: Neon)
 
 ### 1. Instalar dependências
@@ -100,7 +100,7 @@ cp .env.example .env
 ```
 
 Principais variáveis:
-- `DATABASE_URL`: string PostgreSQL com `?sslmode=require`
+- `DATABASE_URL`: string PostgreSQL com `?sslmode=require&sslaccept=strict` (a API sempre exige certificado válido; os comandos `db:push` e `db:seed` só exigem com `sslaccept=strict` na URL)
 - `JWT_SECRET`: chave secreta forte (mínimo 32 caracteres; obrigatória em produção)
 - `CORS_ORIGIN`: origem autorizada do frontend (ex.: `http://localhost:5173`)
 - `ADMIN_APPROVAL_EMAIL` e `SMTP_*`: envio do token temporário de 5 minutos na criação de conta
@@ -129,7 +129,21 @@ npm run dev:backend
 npm run dev:frontend
 ```
 
-Acesse `http://localhost:5173`.
+Acesse `http://localhost:5173`. Este modo é só para uso na própria máquina.
+
+### 5. Uso em rede (HTTPS)
+Se outras pessoas acessam o app, não exponha o servidor do Vite. Rode a API em produção: ela entrega também o frontend, na mesma porta.
+
+1. Obtenha um certificado para o nome ou IP do servidor (o da empresa, ou um gerado com `mkcert`).
+2. No `.env`: `NODE_ENV=production`, `TLS_CERT_PATH` e `TLS_KEY_PATH` com os caminhos do certificado e da chave, `CORS_ORIGIN=https://<servidor>:3333` e `SMTP_*` preenchido (sem SMTP o cadastro não funciona em produção).
+3. Gere e inicie:
+```bash
+npm run build:frontend
+npm run build:backend
+npm run start --prefix backend
+```
+
+Acesse `https://<servidor>:3333`. Com um proxy reverso fazendo o HTTPS, deixe `TLS_*` vazio e use `TRUST_PROXY=1`.
 
 ---
 
@@ -148,5 +162,5 @@ Acesse `http://localhost:5173`.
 
 - Conexão com o banco obrigatória via **SSL/TLS**.
 - Credenciais gerenciadas exclusivamente via `.env` no backend (nunca expostas no frontend ou no Git).
-- Script [least_privilege.sql](backend/prisma/least_privilege.sql) pronto para aplicar princípio do menor privilégio no PostgreSQL (incluindo tabela `atividade_logs` somente `SELECT`/`INSERT`).
+- Script [least_privilege.sql](backend/prisma/least_privilege.sql) pronto para aplicar princípio do menor privilégio no PostgreSQL (incluindo tabela `atividade_logs` somente `SELECT`/`INSERT`). Depois de aplicado, a `DATABASE_URL` da API usa `flowsync_app`; o usuário dono fica só para `db:push` e `db:seed`.
 - Consumo atômico de tokens de cadastro em transação, validação de *magic bytes* em uploads de foto, proteção contra SQL Injection (Prisma ORM) e sanitização automática de logs.

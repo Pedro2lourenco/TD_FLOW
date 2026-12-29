@@ -17,6 +17,7 @@ import {
   loginRateLimiter,
   registerTokenRateLimiter,
 } from '../middleware/rateLimit';
+import { encerrarConexoesUsuario } from '../lib/realtime';
 import { enviarTokenAprovacaoCadastro } from '../services/email.service';
 
 const router = Router();
@@ -48,7 +49,9 @@ const requestRegisterTokenSchema = z.object({
     .string()
     .trim()
     .min(2, 'Informe seu nome completo')
-    .max(120, 'Nome muito longo'),
+    .max(120, 'Nome muito longo')
+    // O nome entra no e-mail de aprovação: quebra de linha permitiria forjar outros campos
+    .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, 'O nome contém caracteres inválidos'),
   email: z.string().trim().email('E-mail inválido').max(180).toLowerCase(),
   perfil: z.enum(['COLABORADOR', 'TECH_LEAD']).default('COLABORADOR'),
   techLeadInviteCode: z.string().trim().max(128).optional(),
@@ -206,16 +209,12 @@ router.post(
       }
     }
 
+    // Conta existente segue o mesmo fluxo e a mesma resposta, para não revelar quais e-mails têm
+    // conta. Só o e-mail ao responsável muda: avisa da conta em vez de levar o código.
     const jaExiste = await prisma.usuario.findUnique({
       where: { email },
       select: { id: true },
     });
-    if (jaExiste) {
-      res.status(409).json({
-        error: 'Já existe uma conta cadastrada com este e-mail.',
-      });
-      return;
-    }
 
     // Não substitui um código ainda válido: senão qualquer um cancelaria o cadastro de outra
     // pessoa (e lotaria o e-mail do responsável) só pedindo códigos novos para o mesmo e-mail.
@@ -261,6 +260,7 @@ router.post(
         perfil === 'TECH_LEAD' ? Perfil.TECH_LEAD : Perfil.COLABORADOR,
       codigo,
       expiraEm,
+      contaJaExiste: Boolean(jaExiste),
     });
 
     res.status(201).json({
@@ -447,7 +447,8 @@ router.patch(
 
 router.post('/logout', (req, res) => {
   const token = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
-  if (token) revogarToken(token);
+  const usuarioId = token ? revogarToken(token) : null;
+  if (usuarioId) encerrarConexoesUsuario(usuarioId);
   res.clearCookie(AUTH_COOKIE_NAME, {
     httpOnly: true,
     secure: env.NODE_ENV === 'production',

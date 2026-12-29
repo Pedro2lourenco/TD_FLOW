@@ -96,11 +96,11 @@ function ActivitySearchPicker({
 
     const locais = q
       ? atividades.filter(
-          (a) =>
-            a.titulo.toLowerCase().includes(q) ||
-            a.id.toLowerCase().includes(q) ||
-            (a.descricao ?? '').toLowerCase().includes(q)
-        )
+        (a) =>
+          a.titulo.toLowerCase().includes(q) ||
+          a.id.toLowerCase().includes(q) ||
+          (a.descricao ?? '').toLowerCase().includes(q)
+      )
       : atividades;
 
     for (const a of locais.slice(0, 10)) {
@@ -292,29 +292,34 @@ export function PaineisPanel({
   const [salvando, setSalvando] = useState(false);
   const [erroForm, setErroForm] = useState<string | null>(null);
 
-  const carregar = useCallback(async () => {
-    setLoading(true);
-    setErro(null);
+  const carregar = useCallback(async (silencioso = false) => {
+    if (!silencioso) {
+      setLoading(true);
+      setErro(null);
+    }
     try {
       const res = await api.listarPaineis();
       setPaineis(res.paineis);
       setArtiaBaseUrl(res.artiaBaseUrl ?? null);
+      if (silencioso) setErro(null);
     } catch (err) {
-      setErro(
-        err instanceof ApiError
-          ? err.message
-          : 'Não foi possível carregar os painéis.'
-      );
+      if (!silencioso) {
+        setErro(
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível carregar os painéis.'
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silencioso) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    carregar();
+    carregar(false);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        carregar();
+        carregar(true);
       }
     }, 60_000);
     return () => window.clearInterval(timer);
@@ -389,6 +394,15 @@ export function PaineisPanel({
       const res =
         modoModal === 'chamado'
           ? await api.adicionarPendenciaPainel(editando.id, {
+            chamadoMudanca: formChamado.trim(),
+            linkCommit: formCommit.trim() || null,
+            linkValidacao: formLinkValidacao.trim() || null,
+            atividadeId,
+            atividadeRef,
+            observacao: formObservacao.trim() || null,
+          })
+          : modoModal === 'editar-chamado' && editandoPendencia
+            ? await api.atualizarPendenciaPainel(editando.id, editandoPendencia.id, {
               chamadoMudanca: formChamado.trim(),
               linkCommit: formCommit.trim() || null,
               linkValidacao: formLinkValidacao.trim() || null,
@@ -396,19 +410,10 @@ export function PaineisPanel({
               atividadeRef,
               observacao: formObservacao.trim() || null,
             })
-          : modoModal === 'editar-chamado' && editandoPendencia
-            ? await api.atualizarPendenciaPainel(editando.id, editandoPendencia.id, {
-                chamadoMudanca: formChamado.trim(),
-                linkCommit: formCommit.trim() || null,
-                linkValidacao: formLinkValidacao.trim() || null,
-                atividadeId,
-                atividadeRef,
-                observacao: formObservacao.trim() || null,
-              })
             : await api.atualizarPainel(editando.id, {
-                estado: formEstado,
-                observacao: formObservacao.trim() || null,
-              });
+              estado: formEstado,
+              observacao: formObservacao.trim() || null,
+            });
 
       setPaineis((prev) =>
         prev.map((item) => (item.id === res.painel.id ? res.painel : item))
@@ -537,11 +542,10 @@ export function PaineisPanel({
           onClick={() =>
             setFiltroEstado(filtroEstado === 'VALIDACAO' ? '' : 'VALIDACAO')
           }
-          className={`text-left bg-white dark:bg-[#15232F] border rounded-xl p-4 shadow-xs flex items-center justify-between transition cursor-pointer ${
-            filtroEstado === 'VALIDACAO'
+          className={`text-left bg-white dark:bg-[#15232F] border rounded-xl p-4 shadow-xs flex items-center justify-between transition cursor-pointer ${filtroEstado === 'VALIDACAO'
               ? 'border-primary dark:border-inverse-primary ring-2 ring-primary/20'
               : 'border-outline-variant/30 dark:border-[#2C4457]/60 hover:border-outline-variant'
-          }`}
+            }`}
         >
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant dark:text-[#9AB3C4]">
@@ -561,11 +565,10 @@ export function PaineisPanel({
           onClick={() =>
             setFiltroEstado(filtroEstado === 'PRODUCAO' ? '' : 'PRODUCAO')
           }
-          className={`text-left bg-white dark:bg-[#15232F] border rounded-xl p-4 shadow-xs flex items-center justify-between transition cursor-pointer ${
-            filtroEstado === 'PRODUCAO'
+          className={`text-left bg-white dark:bg-[#15232F] border rounded-xl p-4 shadow-xs flex items-center justify-between transition cursor-pointer ${filtroEstado === 'PRODUCAO'
               ? 'border-primary dark:border-inverse-primary ring-2 ring-primary/20'
               : 'border-outline-variant/30 dark:border-[#2C4457]/60 hover:border-outline-variant'
-          }`}
+            }`}
         >
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant dark:text-[#9AB3C4]">
@@ -671,13 +674,12 @@ export function PaineisPanel({
                   return (
                     <div
                       key={p.id}
-                      className={`rounded-xl bg-surface-container-lowest dark:bg-[#15232F] border transition-all overflow-hidden ${
-                        pendentes.length > 1
+                      className={`rounded-xl bg-surface-container-lowest dark:bg-[#15232F] border transition-all overflow-hidden ${pendentes.length > 1
                           ? 'border-error/60 dark:border-error/60'
                           : emValidacao
                             ? 'border-tertiary/50 dark:border-tertiary-fixed/40'
                             : 'border-outline-variant/40 dark:border-[#2C4457]/60'
-                      }`}
+                        }`}
                     >
                       <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0 flex-1 space-y-1">
@@ -686,11 +688,10 @@ export function PaineisPanel({
                               {p.nome}
                             </span>
                             <span
-                              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                                emValidacao
+                              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${emValidacao
                                   ? 'bg-tertiary-fixed text-on-tertiary-fixed dark:bg-tertiary/35 dark:text-tertiary-fixed'
                                   : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              }`}
+                                }`}
                             >
                               {emValidacao ? (
                                 <AlertTriangle className="h-3 w-3" />
@@ -702,11 +703,10 @@ export function PaineisPanel({
 
                             {pendentes.length > 0 && (
                               <span
-                                className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                                  pendentes.length >= 2
+                                className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${pendentes.length >= 2
                                     ? 'bg-error-container text-on-error-container dark:bg-[#6E1C07]/50 dark:text-[#FAD4C8]'
                                     : 'bg-secondary-container text-on-secondary-container dark:bg-primary/30 dark:text-inverse-primary'
-                                }`}
+                                  }`}
                               >
                                 {pendentes.length}{' '}
                                 {pendentes.length === 1
@@ -939,11 +939,10 @@ export function PaineisPanel({
                         key={st}
                         type="button"
                         onClick={() => setFormEstado(st)}
-                        className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${
-                          formEstado === st
+                        className={`py-2.5 px-3 rounded-xl border text-xs font-bold transition cursor-pointer ${formEstado === st
                             ? 'bg-primary text-on-primary border-primary'
                             : 'bg-surface-container dark:bg-[#203342] text-on-surface dark:text-[#F0F5F8] border-transparent hover:border-outline-variant'
-                        }`}
+                          }`}
                       >
                         {AMBIENTE_LABELS[st]}
                       </button>

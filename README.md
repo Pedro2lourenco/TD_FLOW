@@ -129,7 +129,7 @@ npm run dev:backend
 npm run dev:frontend
 ```
 
-Acesse `http://localhost:5173`. Este modo é só para uso na própria máquina.
+Acesse `http://localhost:5173`. Este modo é só para uso na própria máquina: sem HTTPS nem `TRUST_PROXY`, a API recusa conexões da rede.
 
 ### 5. Uso em rede (HTTPS)
 Se outras pessoas acessam o app, não exponha o servidor do Vite. Rode a API em produção: ela entrega também o frontend, na mesma porta.

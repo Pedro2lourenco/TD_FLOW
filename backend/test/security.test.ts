@@ -1498,7 +1498,11 @@ test('painéis: vínculo protegido, regra de Produção completa e dados de terc
     const tokenOriginal = env.ARTIA_API_TOKEN;
     env.ARTIA_API_TOKEN = 'token-de-teste';
     try {
-      assert.equal((await editar(COLAB, { pendente: false })).status, 400);
+      const recusa = await editar(COLAB, { pendente: false });
+      assert.equal(recusa.status, 400);
+      const { error } = (await recusa.json()) as { error: string };
+      assert.match(error, /#87654321/);
+      assert.doesNotMatch(error, /Em andamento/);
       assert.equal(painel.estado, 'VALIDACAO');
       statusArtia = 'Concluído';
       assert.equal((await editar(COLAB, { pendente: false })).status, 200);

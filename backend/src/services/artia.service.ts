@@ -974,6 +974,7 @@ interface ArtiaOrgUser {
   email?: string | null;
   role?: string | null;
   suspended?: boolean | null;
+  participants?: Array<{ accountId?: number | null; state?: string | null }> | null;
 }
 
 interface ArtiaActivityV2Node {
@@ -1044,6 +1045,10 @@ async function listarUsuariosOrganizacaoArtia(
           email
           role
           suspended
+          participants {
+            accountId
+            state
+          }
         }
       }
     `);
@@ -1434,48 +1439,99 @@ export async function listarAtividadesPendentesArtia(
       }
     `;
 
-    const firstPage = await callArtiaGraphQL<{
-      listingActivitiesV2?: {
-        totalPages?: number;
-        activities?: ArtiaActivityV2Node[];
-      };
-    }>(queryPage, { accountId, page: 1, userIds: [artiaUserId] });
-
-    const totalPages = Math.min(
-      firstPage.listingActivitiesV2?.totalPages ?? 1,
-      MAX_ARTIA_PAGES
+    // Descobre automaticamente todos os grupos (accounts) ativos do usuário no Artia (somente leitura)
+    const userAccountIds = Array.from(
+      new Set([
+        accountId,
+        ...(matchedUser.participants ?? [])
+          .filter(
+            (p) =>
+              (!p.state || p.state === 'active') &&
+              typeof p.accountId === 'number' &&
+              p.accountId > 0
+          )
+          .map((p) => p.accountId!),
+      ])
     );
-    const allActivities: ArtiaActivityV2Node[] = [
-      ...(firstPage.listingActivitiesV2?.activities ?? []),
-    ];
 
-    // Pagina em lotes pequenos para não sobrecarregar a API do Artia
-    for (let start = 2; start <= totalPages; start += 5) {
-      const batch: number[] = [];
-      for (let p = start; p < start + 5 && p <= totalPages; p += 1) {
-        batch.push(p);
+    const matchedUserNorm = normalizeText(matchedUser.name);
+
+    const listarPorConta = async (
+      accId: number
+    ): Promise<Array<{ accId: number; act: ArtiaActivityV2Node }>> => {
+      try {
+        const firstPage = await callArtiaGraphQL<{
+          listingActivitiesV2?: {
+            totalPages?: number;
+            activities?: ArtiaActivityV2Node[];
+          };
+        }>(queryPage, { accountId: accId, page: 1, userIds: [artiaUserId] });
+
+        const totalPages = Math.min(
+          firstPage.listingActivitiesV2?.totalPages ?? 1,
+          MAX_ARTIA_PAGES
+        );
+        const acts: ArtiaActivityV2Node[] = [
+          ...(firstPage.listingActivitiesV2?.activities ?? []),
+        ];
+
+        for (let start = 2; start <= totalPages; start += 5) {
+          const batch: number[] = [];
+          for (let p = start; p < start + 5 && p <= totalPages; p += 1) {
+            batch.push(p);
+          }
+          const pagesData = await Promise.all(
+            batch.map((page) =>
+              callArtiaGraphQL<{
+                listingActivitiesV2?: { activities?: ArtiaActivityV2Node[] };
+              }>(queryPage, { accountId: accId, page, userIds: [artiaUserId] })
+            )
+          );
+          for (const pageRes of pagesData) {
+            acts.push(...(pageRes.listingActivitiesV2?.activities ?? []));
+          }
+        }
+
+        return acts.map((act) => ({ accId, act }));
+      } catch (err) {
+        // Se for a conta principal, propaga o erro; para grupos secundários, ignora falha isolada
+        if (accId === accountId) throw err;
+        return [];
       }
-      const pagesData = await Promise.all(
-        batch.map((page) =>
-          callArtiaGraphQL<{
-            listingActivitiesV2?: { activities?: ArtiaActivityV2Node[] };
-          }>(queryPage, { accountId, page, userIds: [artiaUserId] })
-        )
-      );
-      for (const pageRes of pagesData) {
-        allActivities.push(...(pageRes.listingActivitiesV2?.activities ?? []));
+    };
+
+    const porConta = await Promise.all(userAccountIds.map((accId) => listarPorConta(accId)));
+    const pendentesPorId = new Map<string, { accId: number; act: ArtiaActivityV2Node }>();
+
+    for (const lista of porConta) {
+      for (const item of lista) {
+        const { accId, act } = item;
+        if (isAtividadeArtiaEncerrada(act, closingStatusIds)) continue;
+
+        const respNome = act.responsible?.name?.trim() || null;
+        const ehResponsavel =
+          (respNome !== null && normalizeText(respNome) === matchedUserNorm) ||
+          (act.responsible?.id !== undefined &&
+            act.responsible?.id !== null &&
+            String(act.responsible.id) === String(artiaUserId));
+
+        // Em grupos secundários (fora da conta principal), traz todas as atividades sob responsabilidade do usuário
+        if (accId !== accountId && !ehResponsavel) continue;
+
+        const idStr = String(act.id);
+        if (!pendentesPorId.has(idStr)) {
+          pendentesPorId.set(idStr, { accId, act });
+        }
       }
     }
 
-    const pendentes = allActivities.filter(
-      (a) => !isAtividadeArtiaEncerrada(a, closingStatusIds)
-    );
+    const pendentes = Array.from(pendentesPorId.values());
 
-    // Resolve os nomes das pastas apenas para as atividades pendentes
+    // Resolve os nomes das pastas com cache (15 min) apenas para as atividades pendentes
     const folderIds = Array.from(
       new Set(
         pendentes
-          .map((a) => a.folderId)
+          .map(({ act }) => act.folderId)
           .filter((fid): fid is number => typeof fid === 'number' && fid > 0)
       )
     );
@@ -1483,42 +1539,28 @@ export async function listarAtividadesPendentesArtia(
 
     await Promise.all(
       folderIds.map(async (fid) => {
-        try {
-          const res = await callArtiaGraphQL<{
-            showFolder?: { id: string; name: string };
-          }>(
-            `
-              query ShowArtiaFolder($id: Int!) {
-                showFolder(id: $id) {
-                  id
-                  name
-                }
-              }
-            `,
-            { id: fid }
-          );
-          if (res.showFolder?.name) {
-            folderMap.set(fid, res.showFolder.name.trim());
-          }
-        } catch {
-          // Ignora erro individual de pasta para não bloquear a listagem
+        const info = await obterDetalhePastaArtia(fid);
+        if (info?.name) {
+          folderMap.set(fid, info.name);
         }
       })
     );
 
-    const atividades: ArtiaPendingActivity[] = pendentes.map((a) => {
+    const atividades: ArtiaPendingActivity[] = pendentes.map(({ accId, act: a }) => {
       const folderId = a.folderId ?? null;
       const responsavelNome = a.responsible?.name?.trim() || null;
       const ehResponsavel =
-        responsavelNome !== null &&
-        normalizeText(responsavelNome) === normalizeText(matchedUser.name);
+        (responsavelNome !== null && normalizeText(responsavelNome) === matchedUserNorm) ||
+        (a.responsible?.id !== undefined &&
+          a.responsible?.id !== null &&
+          String(a.responsible.id) === String(artiaUserId));
 
       const glpiTicketId = extrairGlpiTicketId(a.title || '');
       const linkGlpi = glpiTicketId ? buildGlpiTicketUrl(glpiTicketId) : null;
 
       return {
         artiaActivityId: String(a.id),
-        accountId,
+        accountId: accId,
         folderId,
         pasta: folderId ? folderMap.get(folderId) ?? null : null,
         titulo: (a.title || '').trim(),
@@ -1537,7 +1579,7 @@ export async function listarAtividadesPendentesArtia(
         ehResponsavel,
         glpiTicketId,
         linkGlpi,
-        linkArtia: buildArtiaActivityUrl(accountId, a.id, folderId),
+        linkArtia: buildArtiaActivityUrl(accId, a.id, folderId),
       };
     });
 
@@ -1599,43 +1641,82 @@ export async function buscarAtividadesArtia(
   const q = termo.trim();
   if (q.length < 2) return [];
 
+  const orgUsers = await listarUsuariosOrganizacaoArtia().catch(() => []);
+  const matchedUser = encontrarUsuarioArtiaNaLista(orgUsers, user);
+
   let userIds: number[] | undefined;
   if (user.perfil === Perfil.COLABORADOR) {
-    const artiaUser = await resolverUsuarioArtia(user);
-    if (!artiaUser) return [];
-    userIds = [artiaUser.userId];
+    if (!matchedUser || !Number.isInteger(matchedUser.userId)) return [];
+    userIds = [matchedUser.userId];
   }
 
-  const res = await callArtiaGraphQL<{
-    listingActivitiesV2?: { activities?: ArtiaActivityV2Node[] };
-  }>(
-    `
-      query SearchArtiaActivities($accountId: Int!, $title: String!${userIds ? ', $userIds: [Int!]' : ''}) {
-        listingActivitiesV2(
-          accountId: $accountId
-          page: 1
-          filter: { title: $title${userIds ? ', participantUserIds: $userIds' : ''} }
-        ) {
-          activities {
-            id
-            title
-            folderId
-            customStatus {
-              statusName
-            }
+  const accountIds = Array.from(
+    new Set([
+      accountId,
+      ...(matchedUser?.participants ?? [])
+        .filter(
+          (p) =>
+            (!p.state || p.state === 'active') &&
+            typeof p.accountId === 'number' &&
+            p.accountId > 0
+        )
+        .map((p) => p.accountId!),
+    ])
+  );
+
+  const query = `
+    query SearchArtiaActivities($accountId: Int!, $title: String!${userIds ? ', $userIds: [Int!]' : ''}) {
+      listingActivitiesV2(
+        accountId: $accountId
+        page: 1
+        filter: { title: $title${userIds ? ', participantUserIds: $userIds' : ''} }
+      ) {
+        activities {
+          id
+          title
+          folderId
+          customStatus {
+            statusName
           }
         }
       }
-    `,
-    { accountId, title: q, ...(userIds ? { userIds } : {}) }
+    }
+  `;
+
+  const resultadosPorConta = await Promise.all(
+    accountIds.map(async (accId) => {
+      try {
+        const res = await callArtiaGraphQL<{
+          listingActivitiesV2?: { activities?: ArtiaActivityV2Node[] };
+        }>(query, { accountId: accId, title: q, ...(userIds ? { userIds } : {}) });
+        return (res.listingActivitiesV2?.activities ?? []).map((a) => ({ accId, a }));
+      } catch (err) {
+        if (accId === accountId) throw err;
+        return [];
+      }
+    })
   );
 
-  return (res.listingActivitiesV2?.activities ?? []).slice(0, 15).map((a) => ({
-    artiaActivityId: String(a.id),
-    titulo: (a.title || '').trim(),
-    statusArtia: a.customStatus?.statusName?.trim() || 'Sem status',
-    linkArtia: buildArtiaActivityUrl(accountId, a.id, a.folderId ?? null),
-  }));
+  const unicos = new Map<
+    string,
+    { artiaActivityId: string; titulo: string; statusArtia: string; linkArtia: string }
+  >();
+  for (const lista of resultadosPorConta) {
+    for (const { accId, a } of lista) {
+      const idStr = String(a.id);
+      if (unicos.has(idStr)) continue;
+      unicos.set(idStr, {
+        artiaActivityId: idStr,
+        titulo: (a.title || '').trim(),
+        statusArtia: a.customStatus?.statusName?.trim() || 'Sem status',
+        linkArtia: buildArtiaActivityUrl(accId, a.id, a.folderId ?? null),
+      });
+      if (unicos.size >= 15) break;
+    }
+    if (unicos.size >= 15) break;
+  }
+
+  return Array.from(unicos.values());
 }
 
 export function extrairIdsArtiaDeReferencias(
@@ -1671,7 +1752,6 @@ export async function verificarAtividadesArtiaConcluidas(
     return { todasConcluidas: true, pendentes: [] };
   }
 
-  const accountId = getConfiguredAccountIdInt();
   const pendentes: Array<{ id: string; titulo: string; status: string }> = [];
 
   await Promise.all(
@@ -1684,8 +1764,8 @@ export async function verificarAtividadesArtiaConcluidas(
         } | null;
       }>(
         `
-          query CheckArtiaActivityStatus($id: ID!, $accountId: Int) {
-            showActivity(id: $id, accountId: $accountId) {
+          query CheckArtiaActivityStatus($id: ID!) {
+            showActivity(id: $id) {
               id
               title
               customStatus {
@@ -1694,7 +1774,7 @@ export async function verificarAtividadesArtiaConcluidas(
             }
           }
         `,
-        { id, accountId }
+        { id }
       );
 
       const act = res.showActivity;

@@ -18,7 +18,10 @@ const servidor = usaHttps
     )
   : app;
 
-const server = servidor.listen(env.PORT, () => {
+// Sem HTTPS nem proxy reverso, só esta máquina acessa: na rede, senhas e sessões passariam sem criptografia
+const host = usaHttps || env.TRUST_PROXY > 0 ? '0.0.0.0' : '127.0.0.1';
+
+const server = servidor.listen(env.PORT, host, () => {
   console.log(
     `FlowSync API rodando em ${usaHttps ? 'https' : 'http'}://localhost:${env.PORT} (${env.NODE_ENV})`
   );

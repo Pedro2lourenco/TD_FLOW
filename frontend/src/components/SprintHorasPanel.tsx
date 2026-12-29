@@ -233,32 +233,37 @@ export function SprintHorasPanel(_props: SprintHorasPanelProps) {
   const [expandidoFunc, setExpandidoFunc] = useState<string | null>(null);
 
   const carregar = useCallback(
-    async (forceRefresh = false) => {
-      setLoading(true);
-      setErro(null);
+    async (forceRefresh = false, silencioso = false) => {
+      if (!silencioso) {
+        setLoading(true);
+        setErro(null);
+      }
       try {
         const mesAno = monthInputToMesAno(monthValue);
         const res = await api.listarHorasSprintsArtia(mesAno, forceRefresh);
         setDados(res);
+        if (silencioso) setErro(null);
       } catch (err) {
-        setErro(
-          err instanceof ApiError
-            ? err.message
-            : 'Não foi possível contabilizar as horas das sprints no Artia.'
-        );
-        setDados(null);
+        if (!silencioso) {
+          setErro(
+            err instanceof ApiError
+              ? err.message
+              : 'Não foi possível contabilizar as horas das sprints no Artia.'
+          );
+          setDados(null);
+        }
       } finally {
-        setLoading(false);
+        if (!silencioso) setLoading(false);
       }
     },
     [monthValue]
   );
 
   useEffect(() => {
-    carregar(false);
+    carregar(false, false);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        carregar(false);
+        carregar(false, true);
       }
     }, 300_000);
     return () => window.clearInterval(timer);

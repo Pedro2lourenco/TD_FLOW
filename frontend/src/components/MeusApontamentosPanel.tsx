@@ -129,13 +129,17 @@ export const MeusApontamentosPanel: React.FC<MeusApontamentosPanelProps> = ({
   }, [editEhHoraExtra, editAutorizadoPor]);
 
   const carregar = useCallback(
-    async (paginaAlvo: number) => {
+    async (paginaAlvo: number, silencioso = false) => {
       if ((dataInicio && !dataFim) || (!dataInicio && dataFim)) {
-        setErro('Informe tanto a data inicial quanto a data final para filtrar por período.');
+        if (!silencioso) {
+          setErro('Informe tanto a data inicial quanto a data final para filtrar por período.');
+        }
         return;
       }
-      setLoading(true);
-      setErro(null);
+      if (!silencioso) {
+        setLoading(true);
+        setErro(null);
+      }
       try {
         const res = await api.listarApontamentosContaArtia({
           page: paginaAlvo,
@@ -148,24 +152,27 @@ export const MeusApontamentosPanel: React.FC<MeusApontamentosPanelProps> = ({
         setPage(res.page);
         setTotalPages(res.totalPages);
         setTotalHorasPagina(res.totalHorasPagina);
+        if (silencioso) setErro(null);
       } catch (err) {
-        setErro(
-          err instanceof ApiError
-            ? err.message
-            : 'Não foi possível carregar os apontamentos do Artia.'
-        );
+        if (!silencioso) {
+          setErro(
+            err instanceof ApiError
+              ? err.message
+              : 'Não foi possível carregar os apontamentos do Artia.'
+          );
+        }
       } finally {
-        setLoading(false);
+        if (!silencioso) setLoading(false);
       }
     },
     [dataInicio, dataFim, isTechLead, filtroUsuarioId]
   );
 
   useEffect(() => {
-    carregar(1);
+    carregar(1, false);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        carregar(1);
+        carregar(1, true);
       }
     }, 60_000);
     return () => window.clearInterval(timer);

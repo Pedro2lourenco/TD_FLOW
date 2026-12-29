@@ -131,7 +131,8 @@ async function erroAtividadesArtiaAbertas(
   try {
     const check = await verificarAtividadesArtiaConcluidas(artiaIds);
     if (check.todasConcluidas) return null;
-    const lista = check.pendentes.map((a) => `#${a.id} (${a.status})`).join(', ');
+    // Só o ID: o status revelaria atividades de grupos do Artia que a pessoa não acessa
+    const lista = check.pendentes.map((a) => `#${a.id}`).join(', ');
     return {
       status: 400,
       error: `Finalize primeiro no Artia as atividades em aberto: ${lista}.`,
@@ -431,8 +432,11 @@ router.patch(
       return;
     }
 
-    // O vínculo decide se o Artia é conferido: se um COLABORADOR pudesse tirá-lo, pularia a regra de Produção
-    const temVinculo = Boolean(pendencia.atividadeId || pendencia.atividadeRef);
+    // O vínculo decide se o Artia é conferido: se um COLABORADOR pudesse tirá-lo, pularia a regra de Produção.
+    // Referências soltas em texto (sem ID de atividade local nem ID do Artia) podem ser completadas pelo colaborador.
+    const temVinculo =
+      Boolean(pendencia.atividadeId) ||
+      extrairIdsArtiaDeReferencias([pendencia.atividadeRef]).length > 0;
     const mudouVinculo =
       (parsed.data.atividadeId !== undefined &&
         (parsed.data.atividadeId ?? null) !== pendencia.atividadeId) ||

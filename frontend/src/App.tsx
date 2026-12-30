@@ -44,6 +44,10 @@ import { FlowSyncLogo } from './components/FlowSyncLogo';
 import { UserAvatar } from './components/UserAvatar';
 import { ProfilePhotoModal } from './components/ProfilePhotoModal';
 import { ApontamentoHorasModal } from './components/ApontamentoHorasModal';
+import { AtividadesConcluidasPanel } from './components/AtividadesConcluidasPanel';
+import { BarraProgressoHorasMensal } from './components/BarraProgressoHorasMensal';
+import { CalendarioApontamentosPanel } from './components/CalendarioApontamentosPanel';
+import { ComentariosAtividadeModal } from './components/ComentariosAtividadeModal';
 import { ConectividadeMenuWidget } from './components/ConectividadeMenuWidget';
 import { ImportArtiaModal } from './components/ImportArtiaModal';
 import { MeusApontamentosPanel } from './components/MeusApontamentosPanel';
@@ -146,7 +150,12 @@ export function App() {
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authView, setAuthView] = useState<'login' | 'register'>('login');
 
-  const [aba, setAba] = useState<'atividades' | 'paineis' | 'apontamentos' | 'sprints' | 'logs'>('atividades');
+  const [aba, setAba] = useState<
+    'atividades' | 'paineis' | 'calendario' | 'apontamentos' | 'sprints' | 'logs'
+  >('atividades');
+  const [calendarioModoEquipeInicial, setCalendarioModoEquipeInicial] = useState(false);
+  const [dataApontamentoInicial, setDataApontamentoInicial] = useState<string | null>(null);
+  const [totalConcluidasArtia, setTotalConcluidasArtia] = useState<number | null>(null);
   const [realtimeVersion, setRealtimeVersion] = useState(0);
   const [atividades, setAtividades] = useState<Atividade[]>([]);
   const [equipe, setEquipe] = useState<Usuario[]>([]);
@@ -183,6 +192,9 @@ export function App() {
   const [modalHorasAberto, setModalHorasAberto] = useState(false);
   const [modalImportArtiaAberto, setModalImportArtiaAberto] = useState(false);
   const [atividadeHorasAlvo, setAtividadeHorasAlvo] = useState<Atividade | null>(null);
+  const [atividadeComentarioAlvo, setAtividadeComentarioAlvo] = useState<Atividade | null>(
+    null
+  );
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(
@@ -422,6 +434,9 @@ export function App() {
       scheduleRefresh(true);
       setRealtimeVersion((v) => v + 1);
     });
+    es.addEventListener('calendario_atualizado', () => {
+      setRealtimeVersion((v) => v + 1);
+    });
 
     const handleFocus = () => {
       if (document.visibilityState === 'visible') {
@@ -489,6 +504,7 @@ export function App() {
     setArtiaEquipe([]);
     setArtiaAtividades([]);
     setArtiaContexto(null);
+    setTotalConcluidasArtia(null);
     setRealtimeOnline(false);
     setArtiaMembrosPorAtividade({});
     setTvMode(false);
@@ -567,6 +583,7 @@ export function App() {
         folderId: atividade.artiaFolderId ?? null,
       });
       await Promise.all([carregarAtividades(true), carregarArtia(true)]);
+      setRealtimeVersion((v) => v + 1);
       setFeedback({
         tipo: 'ok',
         texto: res.aviso
@@ -776,11 +793,17 @@ export function App() {
 
   const todasAtividades = [...atividadesBancoFiltradas, ...artiaFiltradas];
 
-  // Lista unificada (banco + Artia direto, sem duplicar) para o modal de apontamento de horas
-  const atividadesComArtiaModal = [
+  // Lista unificada (banco + Artia direto + atividade alvo concluída se aberta fora da lista ativa)
+  const atividadesComArtiaBase = [
     ...atividadesEnriquecidas.filter((a) => Boolean(a.linkArtia)),
     ...artiaAtividades.filter((a) => !idsArtiaNoBanco.has(a.id.replace(/^artia:/, ''))),
   ];
+  const atividadesComArtiaModal =
+    atividadeHorasAlvo &&
+    atividadeHorasAlvo.linkArtia &&
+    !atividadesComArtiaBase.some((a) => a.id === atividadeHorasAlvo.id)
+      ? [atividadeHorasAlvo, ...atividadesComArtiaBase]
+      : atividadesComArtiaBase;
 
   const atividadesExibidas = (
     isCarouselDriving && activeTvColab
@@ -911,6 +934,20 @@ export function App() {
                   }`}
                 >
                   Acompanhar painéis
+                </button>
+                <button
+                  onClick={() => {
+                    if (tvAutoPlay) setTvAutoPlay(false);
+                    setCalendarioModoEquipeInicial(false);
+                    setAba('calendario');
+                  }}
+                  className={`whitespace-nowrap px-2.5 py-1.5 rounded-lg text-xs xl:text-sm transition cursor-pointer ${
+                    aba === 'calendario'
+                      ? 'font-bold text-primary dark:text-inverse-primary bg-surface-container dark:bg-[#203342]'
+                      : 'font-medium text-on-surface-variant dark:text-[#9AB3C4] hover:bg-surface-container dark:hover:bg-[#203342]'
+                  }`}
+                >
+                  Calendário
                 </button>
               </nav>
             )}
@@ -1172,6 +1209,17 @@ export function App() {
 
         {aba === 'atividades' ? (
           <>
+            {!panelReadOnly && !isTvDisplay && (
+              <BarraProgressoHorasMensal
+                usuario={usuario}
+                realtimeVersion={realtimeVersion}
+                onAbrirCalendario={(modoEquipe = false) => {
+                  setCalendarioModoEquipeInicial(Boolean(modoEquipe));
+                  setAba('calendario');
+                }}
+              />
+            )}
+
             {/* 4 KPI Metric Cards */}
             <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white dark:bg-[#15232F] p-4 rounded-xl border border-outline-variant/40 dark:border-[#2C4457]/60 shadow-xs flex items-center justify-between">
@@ -1290,6 +1338,12 @@ export function App() {
                       (a) => a.status === statusKey
                     ).length;
                     const active = filtroStatus === statusKey;
+                    const labelComContagem =
+                      statusKey === 'CONCLUIDO'
+                        ? totalConcluidasArtia !== null
+                          ? `${STATUS_PILL_SHORT[statusKey]} (${totalConcluidasArtia})`
+                          : STATUS_PILL_SHORT[statusKey]
+                        : `${STATUS_PILL_SHORT[statusKey]} (${count})`;
                     return (
                       <button
                         key={statusKey}
@@ -1302,7 +1356,7 @@ export function App() {
                             : 'font-medium bg-surface-container dark:bg-[#203342] hover:bg-surface-container-high dark:hover:bg-[#2F475A] text-on-surface dark:text-[#F0F5F8]'
                         }`}
                       >
-                        {STATUS_PILL_SHORT[statusKey]} ({count})
+                        {labelComContagem}
                       </button>
                     );
                   })}
@@ -1411,7 +1465,70 @@ export function App() {
                   : 'space-y-6'
               }`}
             >
-              {loadingLista ? (
+              {!panelReadOnly && filtroStatus === 'CONCLUIDO' ? (
+                <>
+                  <AtividadesConcluidasPanel
+                    usuarioAtual={usuario}
+                    artiaContexto={artiaContexto}
+                    buscaExterna={busca}
+                    filtroResponsavelId={filtroResponsavel}
+                    realtimeVersion={realtimeVersion}
+                    updatingStatusId={updatingStatusId}
+                    onTotalCountChange={setTotalConcluidasArtia}
+                    onChangeArtiaStatus={handleChangeArtiaStatus}
+                    onOpenApontamentos={(a) => {
+                      setAtividadeHorasAlvo(a);
+                      setModalHorasAberto(true);
+                    }}
+                    onOpenComentarios={(a) => setAtividadeComentarioAlvo(a)}
+                  />
+
+                  {nonEmptyStatusGroups
+                    .filter((g) => g.statusKey === 'CONCLUIDO')
+                    .map(({ itens }) => {
+                      const locaisSemArtia = itens.filter((a) => !a.linkArtia);
+                      if (locaisSemArtia.length === 0) return null;
+                      return (
+                        <section key="concluidas-locais" className="space-y-2.5">
+                          <div className="flex items-center gap-2 px-1">
+                            <span className="text-xs font-bold uppercase tracking-wider text-outline">
+                              Concluídas locais (sem vínculo Artia) · {locaisSemArtia.length}
+                            </span>
+                          </div>
+                          <div className="flex flex-col gap-2.5">
+                            {locaisSemArtia.map((atividade) => (
+                              <AtividadeCard
+                                key={atividade.id}
+                                atividade={atividade}
+                                perfil={usuario.perfil}
+                                readOnly={panelReadOnly}
+                                tvLarge={tvLarge}
+                                syncingId={syncingId}
+                                updatingStatusId={updatingStatusId}
+                                artiaStatuses={artiaContexto?.customStatuses}
+                                artiaReadOnly={artiaContexto?.readOnly ?? false}
+                                onEdit={(a) => {
+                                  setAtividadeEditando(a);
+                                  setModalAberto(true);
+                                }}
+                                onSyncArtia={handleSyncArtia}
+                                onChangeLocalStatus={handleChangeLocalStatus}
+                                onViewLogs={
+                                  isTechLead
+                                    ? (a) => {
+                                        setAtividadeLogsAlvo(a);
+                                        setAba('logs');
+                                      }
+                                    : undefined
+                                }
+                              />
+                            ))}
+                          </div>
+                        </section>
+                      );
+                    })}
+                </>
+              ) : loadingLista ? (
                 <div className="py-16 text-center text-sm text-outline">
                   Carregando atividades...
                 </div>
@@ -1484,6 +1601,11 @@ export function App() {
                             onChangeLocalStatus={
                               !panelReadOnly ? handleChangeLocalStatus : undefined
                             }
+                            onComment={
+                              !panelReadOnly
+                                ? (a) => setAtividadeComentarioAlvo(a)
+                                : undefined
+                            }
                             onLogHours={
                               !panelReadOnly
                                 ? (a) => {
@@ -1515,6 +1637,22 @@ export function App() {
             atividadesDisponiveis={todasAtividades}
             readOnly={panelReadOnly}
           />
+        ) : aba === 'calendario' ? (
+          !panelReadOnly && (
+            <CalendarioApontamentosPanel
+              usuarioAtual={usuario}
+              realtimeVersion={realtimeVersion}
+              modoEquipeInicial={calendarioModoEquipeInicial}
+              onApontarNaData={(dataIso) => {
+                setAtividadeHorasAlvo(null);
+                setDataApontamentoInicial(dataIso);
+                setModalHorasAberto(true);
+              }}
+              onMutated={() => {
+                setRealtimeVersion((v) => v + 1);
+              }}
+            />
+          )
         ) : aba === 'apontamentos' ? (
           !panelReadOnly && (
             <MeusApontamentosPanel
@@ -1583,6 +1721,7 @@ export function App() {
         <ApontamentoHorasModal
           atividadesComArtia={atividadesComArtiaModal}
           atividadeInicial={atividadeHorasAlvo}
+          dataInicial={dataApontamentoInicial}
           artiaContexto={artiaContexto}
           onUpdated={() => {
             carregarAtividades(true);
@@ -1592,7 +1731,20 @@ export function App() {
           onClose={() => {
             setModalHorasAberto(false);
             setAtividadeHorasAlvo(null);
+            setDataApontamentoInicial(null);
           }}
+        />
+      )}
+
+      {atividadeComentarioAlvo && !panelReadOnly && (
+        <ComentariosAtividadeModal
+          atividade={atividadeComentarioAlvo}
+          artiaContexto={artiaContexto}
+          onCommented={() => {
+            carregarAtividades(true);
+            setRealtimeVersion((v) => v + 1);
+          }}
+          onClose={() => setAtividadeComentarioAlvo(null)}
         />
       )}
 

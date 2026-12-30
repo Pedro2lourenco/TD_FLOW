@@ -1052,6 +1052,9 @@ router.post(
       });
 
       const avisos: string[] = [];
+      if (syncResult.avisoAutorizador) {
+        avisos.push(syncResult.avisoAutorizador);
+      }
       let statusAtualizado: string | null = null;
       if (syncResult.sucesso) {
         if (parsed.data.comentarioAtividade) {

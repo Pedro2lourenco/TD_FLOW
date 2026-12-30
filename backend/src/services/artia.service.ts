@@ -43,6 +43,19 @@ export interface ArtiaPendingActivity {
   linkArtia: string;
 }
 
+export interface ArtiaCompletedActivity extends ArtiaPendingActivity {
+  dataConclusao: string | null;
+}
+
+export interface ArtiaCompletedPageResult {
+  accountId: number;
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+  atividades: ArtiaCompletedActivity[];
+}
+
 export interface ArtiaUserMatch {
   userId: number;
   name: string;
@@ -97,12 +110,41 @@ export interface ArtiaLiveTimeEntry {
   status: string | null;
 }
 
+export interface ArtiaCommentNotifiableUser {
+  userId: number;
+  name: string;
+  naAtividade: boolean;
+}
+
+export interface ArtiaActivityComment {
+  id: string;
+  content: string;
+  createdAt: string | null;
+  authorId: number | null;
+  authorName: string | null;
+  mentionedUsers: string[];
+  canDelete: boolean;
+}
+
 export interface ArtiaTimeEntriesPageResult {
   apontamentos: ArtiaLiveTimeEntry[];
   totalCount: number;
   page: number;
   totalPages: number;
   totalHorasPagina: number;
+}
+
+export interface ArtiaMonthCalendarEntry extends ArtiaLiveTimeEntry {
+  folderId: number | null;
+  destino: string;
+  emSprint: boolean;
+}
+
+export interface ArtiaMonthTimeEntriesResult {
+  accountId: number;
+  dataInicio: string;
+  dataFim: string;
+  apontamentos: ArtiaMonthCalendarEntry[];
 }
 
 export interface ArtiaPendingListResult {
@@ -211,18 +253,55 @@ interface CachedArtiaToken {
   organizationId: string | null;
 }
 
+interface ArtiaCacheEntry<T> {
+  data: T;
+  expiresAtMs: number;
+  staleUntilMs: number;
+}
+
+const STALE_CACHE_MAX_AGE_MS = 30 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 200;
+const MAX_DETAIL_CACHE_ENTRIES = 500;
+
+function criarEntradaCache<T>(data: T, ttlMs: number): ArtiaCacheEntry<T> {
+  const now = Date.now();
+  return {
+    data,
+    expiresAtMs: now + ttlMs,
+    staleUntilMs: now + Math.max(ttlMs, STALE_CACHE_MAX_AGE_MS),
+  };
+}
+
+function setBoundedMap<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxEntries = MAX_CACHE_ENTRIES
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
+function obterStaleSeDisponivel<T>(
+  entry: ArtiaCacheEntry<T> | null | undefined
+): T | null {
+  if (!entry) return null;
+  return Date.now() <= entry.staleUntilMs ? entry.data : null;
+}
+
 let cachedToken: CachedArtiaToken | null = null;
 let inFlightTokenPromise: Promise<CachedArtiaToken> | null = null;
-const cachedTeamResults = new Map<
-  string,
-  { data: ArtiaTeamListResult; expiresAtMs: number }
->();
+const cachedTeamResults = new Map<string, ArtiaCacheEntry<ArtiaTeamListResult>>();
 const inFlightTeamPromises = new Map<string, Promise<ArtiaTeamListResult>>();
 const inFlightSprintPromises = new Map<string, Promise<ArtiaSprintHoursResult>>();
-const cachedSprintResults = new Map<
-  string,
-  { data: ArtiaSprintHoursResult; expiresAtMs: number }
->();
+const cachedSprintResults = new Map<string, ArtiaCacheEntry<ArtiaSprintHoursResult>>();
 
 interface ArtiaRawTeam {
   id: string;
@@ -231,23 +310,25 @@ interface ArtiaRawTeam {
   members?: Array<{ id?: string; name?: string | null }> | null;
 }
 
-let cachedArtiaTeams: { teams: ArtiaRawTeam[]; expiresAtMs: number } | null = null;
+let cachedArtiaTeams: ArtiaCacheEntry<ArtiaRawTeam[]> | null = null;
+let inFlightArtiaTeamsPromise: Promise<ArtiaRawTeam[]> | null = null;
 const ARTIA_TEAMS_META_TTL_MS = 5 * 60 * 1000;
-let cachedMetadata: { data: ArtiaMetadataResult; expiresAtMs: number } | null = null;
+let cachedMetadata: ArtiaCacheEntry<ArtiaMetadataResult> | null = null;
 let inFlightMetadataPromise: Promise<ArtiaMetadataResult> | null = null;
-let cachedFolders: { data: ArtiaFolderSummary[]; expiresAtMs: number } | null = null;
+let cachedFolders: ArtiaCacheEntry<ArtiaFolderSummary[]> | null = null;
 let inFlightFoldersPromise: Promise<ArtiaFolderSummary[]> | null = null;
-let cachedOrgUsers: { data: ArtiaOrgUser[]; expiresAtMs: number } | null = null;
+let cachedOrgUsers: ArtiaCacheEntry<ArtiaOrgUser[]> | null = null;
 let inFlightOrgUsersPromise: Promise<ArtiaOrgUser[]> | null = null;
 const cachedActivityTitles = new Map<
   number,
-  { title: string; folderId: number | null; expiresAtMs: number }
+  ArtiaCacheEntry<{ title: string; folderId: number | null }>
 >();
-const cachedPendingByUser = new Map<
-  string,
-  { data: ArtiaPendingListResult; expiresAtMs: number }
->();
+const cachedPendingByUser = new Map<string, ArtiaCacheEntry<ArtiaPendingListResult>>();
 const inFlightPendingByUser = new Map<string, Promise<ArtiaPendingListResult>>();
+const cachedCompletedPages = new Map<string, ArtiaCacheEntry<ArtiaCompletedPageResult>>();
+const inFlightCompletedPages = new Map<string, Promise<ArtiaCompletedPageResult>>();
+const cachedMonthEntries = new Map<string, ArtiaCacheEntry<ArtiaMonthTimeEntriesResult>>();
+const inFlightMonthEntries = new Map<string, Promise<ArtiaMonthTimeEntriesResult>>();
 // shortcut: trava em memória evita lançamento duplo simultâneo na mesma instância; com múltiplas instâncias, usar chave única no banco ou Redis.
 const inFlightDirectTimeEntries = new Set<string>();
 
@@ -257,14 +338,24 @@ export const ARTIA_READ_ONLY_MSG =
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000; // Renova 5 minutos antes de expirar
 const TEAM_CACHE_TTL_MS = 60 * 1000;
 const USER_PENDING_CACHE_TTL_MS = 45 * 1000;
+const COMPLETED_CACHE_TTL_MS = 30 * 1000;
 const METADATA_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_ARTIA_PAGES = 30;
 
-export function invalidarCacheArtia(): void {
+export function invalidarCacheArtia(incluirMetadados = false): void {
   cachedTeamResults.clear();
   cachedArtiaTeams = null;
   cachedSprintResults.clear();
   cachedPendingByUser.clear();
+  cachedCompletedPages.clear();
+  cachedMonthEntries.clear();
+  if (incluirMetadados) {
+    cachedMetadata = null;
+    cachedOrgUsers = null;
+    cachedFolders = null;
+    cachedFolderDetails.clear();
+    cachedActivityTitles.clear();
+  }
 }
 
 export function isAtividadeArtiaEncerrada(
@@ -387,7 +478,7 @@ export async function verificarConexaoArtia(
 
   const inicioMs = Date.now();
   try {
-    const { token, organizationId } = await getValidArtiaAuth(false);
+    const { token, organizationId } = await getValidArtiaAuth(false, true);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), env.ARTIA_SYNC_TIMEOUT_MS);
     try {
@@ -409,11 +500,17 @@ export async function verificarConexaoArtia(
       const artiaAppError = res.headers.get('x-artia-app-error') === 'true';
 
       if (!res.ok) {
+        const ehTransitorio = isArtiaTransientHttpStatus(res.status);
+        if (ehTransitorio) {
+          registrarFalhaTransitoriaArtia(parseRetryAfterMs(res.headers.get('retry-after')));
+        }
         const statusLog = classificarStatusHttpConectividade(res.status);
         const mensagem =
-          res.status === 502 || res.status === 503 || res.status === 504
-            ? `API GraphQL do Artia temporariamente indisponível (HTTP ${res.status}).`
-            : `API GraphQL do Artia retornou HTTP ${res.status}.`;
+          res.status === 429
+            ? 'API GraphQL do Artia limitou a taxa de requisições (HTTP 429).'
+            : ehTransitorio
+              ? `API GraphQL do Artia temporariamente indisponível (HTTP ${res.status}).`
+              : `API GraphQL do Artia retornou HTTP ${res.status}.`;
         void registrarLogConectividade({
           servico: ServicoConectividade.ARTIA_GRAPHQL,
           status: statusLog,
@@ -437,6 +534,7 @@ export async function verificarConexaoArtia(
         };
       }
 
+      registrarSucessoArtia();
       const mensagem = 'API GraphQL do Artia conectada e respondendo normalmente.';
       void registrarLogConectividade({
         servico: ServicoConectividade.ARTIA_GRAPHQL,
@@ -544,141 +642,170 @@ function extrairNomeOperacaoGraphQL(query: string): string {
   return m ? m[1] : 'graphql';
 }
 
-async function fetchArtiaTokenByClient(): Promise<CachedArtiaToken> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), env.ARTIA_SYNC_TIMEOUT_MS);
-  const inicioMs = Date.now();
-  let jaLogado = false;
-
-  try {
-    const response = await fetch(env.ARTIA_API_URL, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: `
-          mutation AuthenticateArtiaClient($clientId: String!, $secret: String!) {
-            authenticationByClient(clientId: $clientId, secret: $secret) {
-              token
-            }
-          }
-        `,
-        variables: {
-          clientId: env.ARTIA_CLIENT_ID,
-          secret: env.ARTIA_CLIENT_SECRET,
-        },
-      }),
-    });
-
-    const requestId = response.headers.get('x-request-id') || response.headers.get('cf-ray');
-    const artiaAppError = response.headers.get('x-artia-app-error') === 'true';
-
-    if (!response.ok) {
-      const statusLog = classificarStatusHttpConectividade(response.status);
-      const msg =
-        response.status === 502 || response.status === 503 || response.status === 504
-          ? `API GraphQL do Artia temporariamente indisponível (HTTP ${response.status}). Não é erro de login/credenciais — tente novamente em alguns minutos.`
-          : `Falha na autenticação com o Artia (HTTP ${response.status}).`;
-      jaLogado = true;
-      void registrarLogConectividade({
-        servico: ServicoConectividade.ARTIA_AUTH,
-        status: statusLog,
-        operacao: 'authenticationByClient',
-        endpoint: env.ARTIA_API_URL,
-        httpStatus: response.status,
-        latenciaMs: Date.now() - inicioMs,
-        requestId,
-        mensagem: msg,
-        detalhes: {
-          server: response.headers.get('server'),
-          artiaAppError,
-        },
-      });
-      const err = new Error(msg) as Error & {
-        httpStatus?: number;
-        requestId?: string | null;
-        conectividadeStatus?: StatusConectividade;
-      };
-      err.httpStatus = response.status;
-      err.requestId = requestId;
-      err.conectividadeStatus = statusLog;
-      throw err;
-    }
-
-    const payload = (await response.json()) as {
-      data?: { authenticationByClient?: { token?: string } };
-      errors?: Array<{ message: string }>;
-    };
-
-    if (payload.errors && payload.errors.length > 0) {
-      const msg = `Falha na autenticação com o Artia: ${payload.errors.map((e) => e.message).join('; ')}`;
-      jaLogado = true;
-      void registrarLogConectividade({
-        servico: ServicoConectividade.ARTIA_AUTH,
-        status: StatusConectividade.ERRO_AUTENTICACAO,
-        operacao: 'authenticationByClient',
-        endpoint: env.ARTIA_API_URL,
-        httpStatus: response.status,
-        latenciaMs: Date.now() - inicioMs,
-        requestId,
-        mensagem: msg,
-      });
-      throw new Error(msg);
-    }
-
-    const token = payload.data?.authenticationByClient?.token;
-    if (!token) {
-      const msg = 'API do Artia não retornou token de autenticação.';
-      jaLogado = true;
-      void registrarLogConectividade({
-        servico: ServicoConectividade.ARTIA_AUTH,
-        status: StatusConectividade.ERRO_AUTENTICACAO,
-        operacao: 'authenticationByClient',
-        endpoint: env.ARTIA_API_URL,
-        httpStatus: response.status,
-        latenciaMs: Date.now() - inicioMs,
-        requestId,
-        mensagem: msg,
-      });
-      throw new Error(msg);
-    }
-
-    void registrarLogConectividade({
-      servico: ServicoConectividade.ARTIA_AUTH,
-      status: StatusConectividade.OK,
-      operacao: 'authenticationByClient',
-      endpoint: env.ARTIA_API_URL,
-      httpStatus: response.status,
-      latenciaMs: Date.now() - inicioMs,
-      requestId,
-      mensagem: 'Token Artia obtido com sucesso.',
-    });
-
-    const meta = parseJwtMetadata(token);
-    return {
-      token,
-      expiresAtMs: meta.expiresAtMs,
-      organizationId: meta.organizationId,
-    };
-  } catch (err) {
-    if (!jaLogado) {
-      const isTimeout = err instanceof Error && err.name === 'AbortError';
-      void registrarLogConectividade({
-        servico: ServicoConectividade.ARTIA_AUTH,
-        status: classificarStatusHttpConectividade(null, isTimeout),
-        operacao: 'authenticationByClient',
-        endpoint: env.ARTIA_API_URL,
-        latenciaMs: Date.now() - inicioMs,
-        mensagem: err instanceof Error ? err.message : 'Erro de rede ao autenticar no Artia.',
-      });
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeout);
+async function fetchArtiaTokenByClient(
+  bypassCircuit = false
+): Promise<CachedArtiaToken> {
+  if (!bypassCircuit) {
+    assertArtiaCircuitPermiteEntrada();
   }
+
+  return withArtiaConcurrencyLimit(async () => {
+    let ehProbeHalfOpen = false;
+    if (!bypassCircuit) {
+      ehProbeHalfOpen = adquirirSlotCircuitoArtia();
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), env.ARTIA_SYNC_TIMEOUT_MS);
+    const inicioMs = Date.now();
+    let jaLogado = false;
+
+    try {
+      const response = await fetch(env.ARTIA_API_URL, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: `
+            mutation AuthenticateArtiaClient($clientId: String!, $secret: String!) {
+              authenticationByClient(clientId: $clientId, secret: $secret) {
+                token
+              }
+            }
+          `,
+          variables: {
+            clientId: env.ARTIA_CLIENT_ID,
+            secret: env.ARTIA_CLIENT_SECRET,
+          },
+        }),
+      });
+
+      const requestId = response.headers.get('x-request-id') || response.headers.get('cf-ray');
+      const artiaAppError = response.headers.get('x-artia-app-error') === 'true';
+
+      if (!response.ok) {
+        const ehTransitorio = isArtiaTransientHttpStatus(response.status);
+        const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+        if (ehTransitorio) {
+          registrarFalhaTransitoriaArtia(retryAfterMs, response.status === 429);
+        }
+        const statusLog = classificarStatusHttpConectividade(response.status);
+        const msg =
+          response.status === 429
+            ? 'API GraphQL do Artia limitou a taxa de requisições (HTTP 429). Tente novamente em instantes.'
+            : ehTransitorio
+              ? `API GraphQL do Artia temporariamente indisponível (HTTP ${response.status}). Não é erro de login/credenciais — tente novamente em alguns minutos.`
+              : `Falha na autenticação com o Artia (HTTP ${response.status}).`;
+        jaLogado = true;
+        void registrarLogConectividade({
+          servico: ServicoConectividade.ARTIA_AUTH,
+          status: statusLog,
+          operacao: 'authenticationByClient',
+          endpoint: env.ARTIA_API_URL,
+          httpStatus: response.status,
+          latenciaMs: Date.now() - inicioMs,
+          requestId,
+          mensagem: msg,
+          detalhes: {
+            server: response.headers.get('server'),
+            artiaAppError,
+          },
+        });
+        const err = new Error(msg) as ArtiaTaggedError;
+        err.httpStatus = response.status;
+        err.requestId = requestId;
+        err.conectividadeStatus = statusLog;
+        if (ehTransitorio) {
+          err.artiaTransitorio = true;
+          err.retryAfterMs = retryAfterMs;
+        }
+        throw err;
+      }
+
+      registrarSucessoArtia();
+      const payload = (await response.json()) as {
+        data?: { authenticationByClient?: { token?: string } };
+        errors?: Array<{ message: string }>;
+      };
+
+      if (payload.errors && payload.errors.length > 0) {
+        const msg = `Falha na autenticação com o Artia: ${payload.errors.map((e) => e.message).join('; ')}`;
+        jaLogado = true;
+        void registrarLogConectividade({
+          servico: ServicoConectividade.ARTIA_AUTH,
+          status: StatusConectividade.ERRO_AUTENTICACAO,
+          operacao: 'authenticationByClient',
+          endpoint: env.ARTIA_API_URL,
+          httpStatus: response.status,
+          latenciaMs: Date.now() - inicioMs,
+          requestId,
+          mensagem: msg,
+        });
+        throw new Error(msg);
+      }
+
+      const token = payload.data?.authenticationByClient?.token;
+      if (!token) {
+        const msg = 'API do Artia não retornou token de autenticação.';
+        jaLogado = true;
+        void registrarLogConectividade({
+          servico: ServicoConectividade.ARTIA_AUTH,
+          status: StatusConectividade.ERRO_AUTENTICACAO,
+          operacao: 'authenticationByClient',
+          endpoint: env.ARTIA_API_URL,
+          httpStatus: response.status,
+          latenciaMs: Date.now() - inicioMs,
+          requestId,
+          mensagem: msg,
+        });
+        throw new Error(msg);
+      }
+
+      void registrarLogConectividade({
+        servico: ServicoConectividade.ARTIA_AUTH,
+        status: StatusConectividade.OK,
+        operacao: 'authenticationByClient',
+        endpoint: env.ARTIA_API_URL,
+        httpStatus: response.status,
+        latenciaMs: Date.now() - inicioMs,
+        requestId,
+        mensagem: 'Token Artia obtido com sucesso.',
+      });
+
+      const meta = parseJwtMetadata(token);
+      return {
+        token,
+        expiresAtMs: meta.expiresAtMs,
+        organizationId: meta.organizationId,
+      };
+    } catch (err) {
+      if (!jaLogado) {
+        registrarFalhaTransitoriaArtia();
+        marcarErroTransitorioArtia(err);
+        const isTimeout = err instanceof Error && err.name === 'AbortError';
+        void registrarLogConectividade({
+          servico: ServicoConectividade.ARTIA_AUTH,
+          status: classificarStatusHttpConectividade(null, isTimeout),
+          operacao: 'authenticationByClient',
+          endpoint: env.ARTIA_API_URL,
+          latenciaMs: Date.now() - inicioMs,
+          mensagem: err instanceof Error ? err.message : 'Erro de rede ao autenticar no Artia.',
+        });
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeout);
+      if (ehProbeHalfOpen) {
+        liberarSlotHalfOpenArtia();
+      }
+    }
+  });
 }
 
-async function getValidArtiaAuth(forceRefresh = false): Promise<{
+async function getValidArtiaAuth(
+  forceRefresh = false,
+  bypassCircuit = false
+): Promise<{
   token: string;
   organizationId: string | null;
 }> {
@@ -696,7 +823,7 @@ async function getValidArtiaAuth(forceRefresh = false): Promise<{
     }
 
     if (!inFlightTokenPromise) {
-      inFlightTokenPromise = fetchArtiaTokenByClient()
+      inFlightTokenPromise = fetchArtiaTokenByClient(bypassCircuit)
         .then((fresh) => {
           cachedToken = fresh;
           return fresh;
@@ -733,52 +860,184 @@ const STATUS_LABELS: Record<string, string> = {
   CONCLUIDO: 'Concluído',
 };
 
+interface ArtiaTaggedError extends Error {
+  httpStatus?: number;
+  requestId?: string | null;
+  conectividadeStatus?: StatusConectividade;
+  artiaTransitorio?: boolean;
+  retryAfterMs?: number | null;
+}
+
 const MAX_CONCURRENT_ARTIA_REQUESTS = 3;
+const MAX_ARTIA_QUEUE_SIZE = 40;
 let artiaActiveRequests = 0;
 const artiaRequestQueue: Array<() => void> = [];
 
 const ARTIA_CIRCUIT_FAILURE_THRESHOLD = 3;
 const ARTIA_CIRCUIT_OPEN_MS = 45 * 1000;
+const ARTIA_CIRCUIT_MAX_OPEN_MS = 120 * 1000;
+const ARTIA_QUERY_MAX_RETRIES = 1;
+const ARTIA_CIRCUIT_OPEN_MSG =
+  'API do Artia temporariamente indisponível (pausa automática para evitar fila). Tente novamente em instantes.';
+
 let artiaConsecutiveOutages = 0;
 let artiaCircuitOpenUntilMs = 0;
+let artiaHalfOpenProbeInFlight = false;
+
+function isArtiaTransientHttpStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+function parseRetryAfterMs(raw: string | null): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number.parseInt(trimmed, 10);
+    return Number.isFinite(secs) && secs > 0 ? secs * 1000 : null;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const diff = dateMs - Date.now();
+    return diff > 0 ? diff : null;
+  }
+  return null;
+}
+
+function criarErroTransitorioArtia(
+  message: string,
+  extra?: Partial<Pick<ArtiaTaggedError, 'httpStatus' | 'requestId' | 'retryAfterMs'>>
+): ArtiaTaggedError {
+  const err = new Error(message) as ArtiaTaggedError;
+  err.artiaTransitorio = true;
+  if (extra?.httpStatus !== undefined) err.httpStatus = extra.httpStatus;
+  if (extra?.requestId !== undefined) err.requestId = extra.requestId;
+  if (extra?.retryAfterMs !== undefined) err.retryAfterMs = extra.retryAfterMs;
+  return err;
+}
+
+function marcarErroTransitorioArtia(err: unknown): void {
+  if (err && typeof err === 'object') {
+    (err as ArtiaTaggedError).artiaTransitorio = true;
+  }
+}
+
+function isErroTransitorioArtia(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const typed = err as ArtiaTaggedError;
+  return typed.artiaTransitorio === true || typed.name === 'AbortError';
+}
 
 export function resetarCircuitBreakerArtia(): void {
   artiaConsecutiveOutages = 0;
   artiaCircuitOpenUntilMs = 0;
+  artiaHalfOpenProbeInFlight = false;
 }
 
-function registrarFalhaTransitoriaArtia(): void {
+export function obterEstadoResilienciaArtia() {
+  const now = Date.now();
+  return {
+    circuitoAberto: artiaCircuitOpenUntilMs > now,
+    circuitoAbertoAteMs: artiaCircuitOpenUntilMs > now ? artiaCircuitOpenUntilMs : null,
+    halfOpenEmAndamento: artiaHalfOpenProbeInFlight,
+    falhasConsecutivas: artiaConsecutiveOutages,
+    requisicoesAtivas: artiaActiveRequests,
+    filaAguardando: artiaRequestQueue.length,
+    limiteConcorrencia: MAX_CONCURRENT_ARTIA_REQUESTS,
+    limiteFila: MAX_ARTIA_QUEUE_SIZE,
+  };
+}
+
+function assertArtiaCircuitPermiteEntrada(): void {
+  const now = Date.now();
+  if (artiaCircuitOpenUntilMs > now || artiaHalfOpenProbeInFlight) {
+    throw criarErroTransitorioArtia(ARTIA_CIRCUIT_OPEN_MSG);
+  }
+}
+
+function adquirirSlotCircuitoArtia(): boolean {
+  const now = Date.now();
+  if (artiaCircuitOpenUntilMs > now) {
+    throw criarErroTransitorioArtia(ARTIA_CIRCUIT_OPEN_MSG);
+  }
+  if (artiaCircuitOpenUntilMs > 0) {
+    // Half-open: permite apenas 1 sonda de recuperação por vez para evitar enxurrada ao voltar
+    if (artiaHalfOpenProbeInFlight) {
+      throw criarErroTransitorioArtia(ARTIA_CIRCUIT_OPEN_MSG);
+    }
+    artiaHalfOpenProbeInFlight = true;
+    return true;
+  }
+  return false;
+}
+
+function liberarSlotHalfOpenArtia(): void {
+  artiaHalfOpenProbeInFlight = false;
+}
+
+function registrarFalhaTransitoriaArtia(
+  retryAfterMs?: number | null,
+  ehRateLimit429 = false
+): void {
   artiaConsecutiveOutages += 1;
-  if (artiaConsecutiveOutages >= ARTIA_CIRCUIT_FAILURE_THRESHOLD) {
-    artiaCircuitOpenUntilMs = Date.now() + ARTIA_CIRCUIT_OPEN_MS;
+  const deveAbrirPorRetryAfter =
+    ehRateLimit429 && typeof retryAfterMs === 'number' && retryAfterMs >= 5000;
+  if (
+    deveAbrirPorRetryAfter ||
+    artiaConsecutiveOutages >= ARTIA_CIRCUIT_FAILURE_THRESHOLD
+  ) {
+    const duracaoMs =
+      typeof retryAfterMs === 'number' && retryAfterMs > 0
+        ? Math.min(Math.max(retryAfterMs, 1000), ARTIA_CIRCUIT_MAX_OPEN_MS)
+        : ARTIA_CIRCUIT_OPEN_MS;
+    artiaCircuitOpenUntilMs = Date.now() + duracaoMs;
   }
 }
 
 function registrarSucessoArtia(): void {
   artiaConsecutiveOutages = 0;
   artiaCircuitOpenUntilMs = 0;
+  artiaHalfOpenProbeInFlight = false;
 }
 
 async function withArtiaConcurrencyLimit<T>(fn: () => Promise<T>): Promise<T> {
-  if (artiaActiveRequests >= MAX_CONCURRENT_ARTIA_REQUESTS) {
+  if (artiaActiveRequests < MAX_CONCURRENT_ARTIA_REQUESTS) {
+    artiaActiveRequests += 1;
+  } else {
+    if (artiaRequestQueue.length >= MAX_ARTIA_QUEUE_SIZE) {
+      throw criarErroTransitorioArtia(
+        'Fila de requisições para o Artia temporariamente lotada. Tente novamente em instantes.'
+      );
+    }
+    // O slot é transferido diretamente pelo chamador anterior no finally, evitando ultrapassar o limite entre microtasks
     await new Promise<void>((resolve) => {
       artiaRequestQueue.push(resolve);
     });
   }
-  artiaActiveRequests += 1;
   try {
     return await fn();
   } finally {
-    artiaActiveRequests -= 1;
     const next = artiaRequestQueue.shift();
-    if (next) next();
+    if (next) {
+      next();
+    } else {
+      artiaActiveRequests = Math.max(0, artiaActiveRequests - 1);
+    }
   }
+}
+
+function calcularBackoffQueryArtiaMs(retryAfterMs?: number | null): number {
+  if (env.NODE_ENV === 'test') return 10;
+  if (typeof retryAfterMs === 'number' && retryAfterMs > 0 && retryAfterMs <= 2000) {
+    return retryAfterMs;
+  }
+  return 300 + Math.floor(Math.random() * 200);
 }
 
 const FOLDER_DETAIL_CACHE_TTL_MS = 15 * 60 * 1000;
 const cachedFolderDetails = new Map<
   number,
-  { name: string; path: string; destino: string; emSprint: boolean; expiresAtMs: number }
+  ArtiaCacheEntry<{ name: string; path: string; destino: string; emSprint: boolean }>
 >();
 
 async function obterDetalhePastaArtia(
@@ -787,7 +1046,7 @@ async function obterDetalhePastaArtia(
   const now = Date.now();
   const cached = cachedFolderDetails.get(fid);
   if (cached && cached.expiresAtMs > now) {
-    return cached;
+    return cached.data;
   }
   try {
     const res = await callArtiaGraphQL<{
@@ -817,32 +1076,37 @@ async function obterDetalhePastaArtia(
       destino,
       emSprint,
     };
-    cachedFolderDetails.set(fid, { ...info, expiresAtMs: Date.now() + FOLDER_DETAIL_CACHE_TTL_MS });
+    setBoundedMap(
+      cachedFolderDetails,
+      fid,
+      criarEntradaCache(info, FOLDER_DETAIL_CACHE_TTL_MS),
+      MAX_DETAIL_CACHE_ENTRIES
+    );
     return info;
   } catch {
-    return null;
+    return obterStaleSeDisponivel(cached);
   }
 }
 
 async function callArtiaGraphQL<T = Record<string, unknown>>(
   query: string,
   variables: Record<string, unknown> = {},
-  isRetry = false
+  isRetry = false,
+  transientAttempt = 0
 ): Promise<T> {
-  if (env.ARTIA_READ_ONLY && /^\s*mutation\b/i.test(query)) {
+  const isMutation = /^\s*mutation\b/i.test(query);
+  if (env.ARTIA_READ_ONLY && isMutation) {
     throw new Error(ARTIA_READ_ONLY_MSG);
   }
 
-  if (Date.now() < artiaCircuitOpenUntilMs) {
-    throw new Error(
-      'API do Artia temporariamente indisponível (pausa automática para evitar fila). Tente novamente em instantes.'
-    );
-  }
+  assertArtiaCircuitPermiteEntrada();
 
   const { token, organizationId } = await getValidArtiaAuth(isRetry);
 
   let needsAuthRetry = false;
+  let retryDelayMs: number | null = null;
   const result = await withArtiaConcurrencyLimit<T | undefined>(async () => {
+    const ehProbeHalfOpen = adquirirSlotCircuitoArtia();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), env.ARTIA_SYNC_TIMEOUT_MS);
     const inicioMs = Date.now();
@@ -875,14 +1139,17 @@ async function callArtiaGraphQL<T = Record<string, unknown>>(
       const artiaAppError = response.headers.get('x-artia-app-error') === 'true';
 
       if (!response.ok) {
-        const ehIndisponibilidade =
-          response.status === 502 || response.status === 503 || response.status === 504;
+        const ehIndisponibilidade = isArtiaTransientHttpStatus(response.status);
+        const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
         if (ehIndisponibilidade) {
-          registrarFalhaTransitoriaArtia();
+          registrarFalhaTransitoriaArtia(retryAfterMs, response.status === 429);
         }
-        const msg = ehIndisponibilidade
-          ? `API GraphQL do Artia temporariamente indisponível (HTTP ${response.status}).`
-          : `Artia API retornou HTTP ${response.status}`;
+        const msg =
+          response.status === 429
+            ? 'API GraphQL do Artia limitou a taxa de requisições (HTTP 429).'
+            : ehIndisponibilidade
+              ? `API GraphQL do Artia temporariamente indisponível (HTTP ${response.status}).`
+              : `Artia API retornou HTTP ${response.status}`;
         jaLogado = true;
         void registrarLogConectividade({
           servico: ServicoConectividade.ARTIA_GRAPHQL,
@@ -898,9 +1165,29 @@ async function callArtiaGraphQL<T = Record<string, unknown>>(
             artiaAppError,
           },
         });
+
+        // Somente leituras (query) fazem retry com backoff; mutations nunca repetem para evitar duplicidade
+        const podeRepetirLeitura =
+          !isMutation &&
+          ehIndisponibilidade &&
+          transientAttempt < ARTIA_QUERY_MAX_RETRIES &&
+          Date.now() >= artiaCircuitOpenUntilMs;
+        if (podeRepetirLeitura) {
+          retryDelayMs = calcularBackoffQueryArtiaMs(retryAfterMs);
+          return undefined;
+        }
+
+        if (ehIndisponibilidade) {
+          throw criarErroTransitorioArtia(msg, {
+            httpStatus: response.status,
+            requestId,
+            retryAfterMs,
+          });
+        }
         throw new Error(msg);
       }
 
+      registrarSucessoArtia();
       const payload = (await response.json()) as {
         data?: T;
         errors?: Array<{ message: string }>;
@@ -921,11 +1208,11 @@ async function callArtiaGraphQL<T = Record<string, unknown>>(
         throw new Error(msg);
       }
 
-      registrarSucessoArtia();
       return (payload.data ?? {}) as T;
     } catch (err) {
       if (!jaLogado) {
         registrarFalhaTransitoriaArtia();
+        marcarErroTransitorioArtia(err);
         const isTimeout = err instanceof Error && err.name === 'AbortError';
         void registrarLogConectividade({
           servico: ServicoConectividade.ARTIA_GRAPHQL,
@@ -935,15 +1222,31 @@ async function callArtiaGraphQL<T = Record<string, unknown>>(
           latenciaMs: Date.now() - inicioMs,
           mensagem: err instanceof Error ? err.message : 'Erro de rede na chamada GraphQL do Artia.',
         });
+        const podeRepetirRede =
+          !isMutation &&
+          !isTimeout &&
+          transientAttempt < ARTIA_QUERY_MAX_RETRIES &&
+          Date.now() >= artiaCircuitOpenUntilMs;
+        if (podeRepetirRede) {
+          retryDelayMs = calcularBackoffQueryArtiaMs(null);
+          return undefined;
+        }
       }
       throw err;
     } finally {
       clearTimeout(timeout);
+      if (ehProbeHalfOpen) {
+        liberarSlotHalfOpenArtia();
+      }
     }
   });
 
   if (needsAuthRetry) {
-    return callArtiaGraphQL<T>(query, variables, true);
+    return callArtiaGraphQL<T>(query, variables, true, transientAttempt);
+  }
+  if (retryDelayMs !== null) {
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs!));
+    return callArtiaGraphQL<T>(query, variables, isRetry, transientAttempt + 1);
   }
   return result as T;
 }
@@ -985,6 +1288,9 @@ interface ArtiaActivityV2Node {
   estimatedEffort?: number | null;
   actualEffort?: number | null;
   estimatedEnd?: string | null;
+  actualEnd?: string | null;
+  customStatusEnteredAt?: string | null;
+  updatedAt?: string | null;
   folderId?: number | null;
   customStatus?: { id?: string | number | null; statusName?: string | null } | null;
   responsible?: { id?: string | number | null; name?: string | null } | null;
@@ -1026,6 +1332,7 @@ async function listarUsuariosOrganizacaoArtia(
   forceRefresh = false
 ): Promise<ArtiaOrgUser[]> {
   const now = Date.now();
+  const stale = obterStaleSeDisponivel(cachedOrgUsers);
   if (!forceRefresh && cachedOrgUsers && cachedOrgUsers.expiresAtMs > now) {
     return cachedOrgUsers.data;
   }
@@ -1034,27 +1341,34 @@ async function listarUsuariosOrganizacaoArtia(
   }
 
   const runner = (async (): Promise<ArtiaOrgUser[]> => {
-    const usersData = await callArtiaGraphQL<{
-      listingOrganizationUsers?: ArtiaOrgUser[];
-    }>(`
-      query ListArtiaOrgUsers {
-        listingOrganizationUsers {
-          id
-          userId
-          name
-          email
-          role
-          suspended
-          participants {
-            accountId
-            state
+    try {
+      const usersData = await callArtiaGraphQL<{
+        listingOrganizationUsers?: ArtiaOrgUser[];
+      }>(`
+        query ListArtiaOrgUsers {
+          listingOrganizationUsers {
+            id
+            userId
+            name
+            email
+            role
+            suspended
+            participants {
+              accountId
+              state
+            }
           }
         }
+      `);
+      const list = usersData.listingOrganizationUsers ?? [];
+      cachedOrgUsers = criarEntradaCache(list, METADATA_CACHE_TTL_MS);
+      return list;
+    } catch (err) {
+      if (stale && isErroTransitorioArtia(err)) {
+        return stale;
       }
-    `);
-    const list = usersData.listingOrganizationUsers ?? [];
-    cachedOrgUsers = { data: list, expiresAtMs: Date.now() + METADATA_CACHE_TTL_MS };
-    return list;
+      throw err;
+    }
   })();
 
   inFlightOrgUsersPromise = runner.finally(() => {
@@ -1194,88 +1508,96 @@ export async function obterMetadadosArtia(
   forceRefresh = false
 ): Promise<ArtiaMetadataResult> {
   const now = Date.now();
+  const stale = obterStaleSeDisponivel(cachedMetadata);
   if (!forceRefresh && cachedMetadata && cachedMetadata.expiresAtMs > now) {
     return { ...cachedMetadata.data, readOnly: env.ARTIA_READ_ONLY };
   }
   if (inFlightMetadataPromise) return inFlightMetadataPromise;
 
   const runner = (async (): Promise<ArtiaMetadataResult> => {
-    const accountId = getConfiguredAccountIdInt();
-    const res = await callArtiaGraphQL<{
-      cfTime?: {
-        customFields?: Array<{
-          id: string;
-          hash: string;
-          tableLabel: string;
-          format: string;
-          kind: string;
-          required: boolean;
-          multiple: boolean;
-          options?: string[] | null;
+    try {
+      const accountId = getConfiguredAccountIdInt();
+      const res = await callArtiaGraphQL<{
+        cfTime?: {
+          customFields?: Array<{
+            id: string;
+            hash: string;
+            tableLabel: string;
+            format: string;
+            kind: string;
+            required: boolean;
+            multiple: boolean;
+            options?: string[] | null;
+          }>;
+        };
+        statuses?: Array<{
+          id: string | number;
+          statusName: string;
+          status: boolean | string;
         }>;
-      };
-      statuses?: Array<{
-        id: string | number;
-        statusName: string;
-        status: boolean | string;
-      }>;
-    }>(
-      `
-        query ArtiaFlowSyncMetadata($accounts: [Int!]) {
-          cfTime: listingCustomFieldsV2(filters: { entity: TIME_ENTRY }, page: 1) {
-            customFields {
+      }>(
+        `
+          query ArtiaFlowSyncMetadata($accounts: [Int!]) {
+            cfTime: listingCustomFieldsV2(filters: { entity: TIME_ENTRY }, page: 1) {
+              customFields {
+                id
+                hash
+                tableLabel
+                format
+                kind
+                required
+                multiple
+                options
+              }
+            }
+            statuses: listingCustomStatus(
+              accounts: $accounts
+              inactive: false
+              statusObject: "Activity"
+            ) {
               id
-              hash
-              tableLabel
-              format
-              kind
-              required
-              multiple
-              options
+              statusName
+              status
             }
           }
-          statuses: listingCustomStatus(
-            accounts: $accounts
-            inactive: false
-            statusObject: "Activity"
-          ) {
-            id
-            statusName
-            status
-          }
-        }
-      `,
-      { accounts: [accountId] }
-    );
+        `,
+        { accounts: [accountId] }
+      );
 
-    const timeEntryFields: ArtiaCustomFieldDef[] = (res.cfTime?.customFields ?? [])
-      .filter((f) => String(f.kind).toUpperCase() === 'FIELD')
-      .map((f) => ({
-        id: String(f.id),
-        hash: f.hash,
-        tableLabel: f.tableLabel,
-        format: f.format,
-        required: Boolean(f.required),
-        multiple: Boolean(f.multiple),
-        options: Array.isArray(f.options) ? f.options : null,
-      }));
+      const timeEntryFields: ArtiaCustomFieldDef[] = (res.cfTime?.customFields ?? [])
+        .filter((f) => String(f.kind).toUpperCase() === 'FIELD')
+        .map((f) => ({
+          id: String(f.id),
+          hash: f.hash,
+          tableLabel: f.tableLabel,
+          format: f.format,
+          required: Boolean(f.required),
+          multiple: Boolean(f.multiple),
+          options: Array.isArray(f.options) ? f.options : null,
+        }));
 
-    const customStatuses: ArtiaCustomStatusDef[] = (res.statuses ?? [])
-      .map((s) => ({
-        id: Number.parseInt(String(s.id), 10),
-        statusName: s.statusName.trim(),
-        closesActivity: s.status === true || String(s.status).toLowerCase() === 'true',
-      }))
-      .filter((s) => Number.isInteger(s.id) && s.id > 0);
+      const customStatuses: ArtiaCustomStatusDef[] = (res.statuses ?? [])
+        .map((s) => ({
+          id: Number.parseInt(String(s.id), 10),
+          statusName: s.statusName.trim(),
+          closesActivity: s.status === true || String(s.status).toLowerCase() === 'true',
+        }))
+        .filter((s) => Number.isInteger(s.id) && s.id > 0);
 
-    const data: ArtiaMetadataResult = {
-      accountId,
-      readOnly: env.ARTIA_READ_ONLY,
-      customStatuses,
-      timeEntryFields,
-    };
-    cachedMetadata = { data, expiresAtMs: Date.now() + METADATA_CACHE_TTL_MS };
-    return data;
+      const data: ArtiaMetadataResult = {
+        accountId,
+        readOnly: env.ARTIA_READ_ONLY,
+        customStatuses,
+        timeEntryFields,
+      };
+      cachedMetadata = criarEntradaCache(data, METADATA_CACHE_TTL_MS);
+      return data;
+    } catch (err) {
+      if (stale && isErroTransitorioArtia(err)) {
+        return { ...stale, readOnly: env.ARTIA_READ_ONLY };
+      }
+      throw err;
+    }
   })();
 
   inFlightMetadataPromise = runner.finally(() => {
@@ -1288,6 +1610,7 @@ async function obterTodasPastasAbertasArtia(
   forceRefresh = false
 ): Promise<ArtiaFolderSummary[]> {
   const now = Date.now();
+  const stale = obterStaleSeDisponivel(cachedFolders);
   if (!forceRefresh && cachedFolders && cachedFolders.expiresAtMs > now) {
     return cachedFolders.data;
   }
@@ -1296,40 +1619,47 @@ async function obterTodasPastasAbertasArtia(
   }
 
   const runner = (async (): Promise<ArtiaFolderSummary[]> => {
-    const accountId = getConfiguredAccountIdInt();
-    const q = `
-      query ListOpenFolders($accountId: Int!, $page: Int!) {
-        listingFoldersV2(accountId: $accountId, page: $page, filter: { status: false }) {
-          totalPages
-          folders {
-            id
-            name
-            path
+    try {
+      const accountId = getConfiguredAccountIdInt();
+      const q = `
+        query ListOpenFolders($accountId: Int!, $page: Int!) {
+          listingFoldersV2(accountId: $accountId, page: $page, filter: { status: false }) {
+            totalPages
+            folders {
+              id
+              name
+              path
+            }
           }
         }
+      `;
+      const first = await callArtiaGraphQL<{
+        listingFoldersV2?: { totalPages?: number; folders?: ArtiaFolderNode[] };
+      }>(q, { accountId, page: 1 });
+      const totalPages = Math.min(first.listingFoldersV2?.totalPages ?? 1, 8);
+      const nodes: ArtiaFolderNode[] = [...(first.listingFoldersV2?.folders ?? [])];
+      for (let page = 2; page <= totalPages; page += 1) {
+        const res = await callArtiaGraphQL<{
+          listingFoldersV2?: { folders?: ArtiaFolderNode[] };
+        }>(q, { accountId, page });
+        nodes.push(...(res.listingFoldersV2?.folders ?? []));
       }
-    `;
-    const first = await callArtiaGraphQL<{
-      listingFoldersV2?: { totalPages?: number; folders?: ArtiaFolderNode[] };
-    }>(q, { accountId, page: 1 });
-    const totalPages = Math.min(first.listingFoldersV2?.totalPages ?? 1, 8);
-    const nodes: ArtiaFolderNode[] = [...(first.listingFoldersV2?.folders ?? [])];
-    for (let page = 2; page <= totalPages; page += 1) {
-      const res = await callArtiaGraphQL<{
-        listingFoldersV2?: { folders?: ArtiaFolderNode[] };
-      }>(q, { accountId, page });
-      nodes.push(...(res.listingFoldersV2?.folders ?? []));
+      const mapped = nodes
+        .map((f) => ({
+          id: Number.parseInt(f.id, 10),
+          name: (f.name || '').trim(),
+          path: (f.path || f.name || '').trim().replace(/\s+/g, ' '),
+        }))
+        .filter((f) => Number.isInteger(f.id) && f.id > 0 && f.name.length > 0)
+        .sort((a, b) => a.path.localeCompare(b.path));
+      cachedFolders = criarEntradaCache(mapped, METADATA_CACHE_TTL_MS);
+      return mapped;
+    } catch (err) {
+      if (stale && isErroTransitorioArtia(err)) {
+        return stale;
+      }
+      throw err;
     }
-    const mapped = nodes
-      .map((f) => ({
-        id: Number.parseInt(f.id, 10),
-        name: (f.name || '').trim(),
-        path: (f.path || f.name || '').trim().replace(/\s+/g, ' '),
-      }))
-      .filter((f) => Number.isInteger(f.id) && f.id > 0 && f.name.length > 0)
-      .sort((a, b) => a.path.localeCompare(b.path));
-    cachedFolders = { data: mapped, expiresAtMs: Date.now() + METADATA_CACHE_TTL_MS };
-    return mapped;
   })();
 
   inFlightFoldersPromise = runner.finally(() => {
@@ -1375,6 +1705,7 @@ export async function listarAtividadesPendentesArtia(
   const cacheKey = `${(alvo.email ?? '').trim().toLowerCase()}::${normalizeText(alvo.nome)}`;
   const now = Date.now();
   const cached = cachedPendingByUser.get(cacheKey);
+  const stale = obterStaleSeDisponivel(cached);
   if (!forceRefresh && cached && cached.expiresAtMs > now) {
     return cached.data;
   }
@@ -1383,6 +1714,7 @@ export async function listarAtividadesPendentesArtia(
   if (emVoo) return emVoo;
 
   const runner = (async (): Promise<ArtiaPendingListResult> => {
+    try {
     const accountId = getConfiguredAccountIdInt();
     const [orgUsers, meta] = await Promise.all([
       listarUsuariosOrganizacaoArtia(),
@@ -1397,10 +1729,11 @@ export async function listarAtividadesPendentesArtia(
         accountId,
         atividades: [],
       };
-      cachedPendingByUser.set(cacheKey, {
-        data: vazio,
-        expiresAtMs: Date.now() + USER_PENDING_CACHE_TTL_MS,
-      });
+      setBoundedMap(
+        cachedPendingByUser,
+        cacheKey,
+        criarEntradaCache(vazio, USER_PENDING_CACHE_TTL_MS)
+      );
       return vazio;
     }
 
@@ -1595,11 +1928,18 @@ export async function listarAtividadesPendentesArtia(
       atividades,
     };
 
-    cachedPendingByUser.set(cacheKey, {
-      data: resultado,
-      expiresAtMs: Date.now() + USER_PENDING_CACHE_TTL_MS,
-    });
+    setBoundedMap(
+      cachedPendingByUser,
+      cacheKey,
+      criarEntradaCache(resultado, USER_PENDING_CACHE_TTL_MS)
+    );
     return resultado;
+    } catch (err) {
+      if (stale && isErroTransitorioArtia(err)) {
+        return stale;
+      }
+      throw err;
+    }
   })();
 
   inFlightPendingByUser.set(cacheKey, runner);
@@ -1607,6 +1947,352 @@ export async function listarAtividadesPendentesArtia(
     return await runner;
   } finally {
     inFlightPendingByUser.delete(cacheKey);
+  }
+}
+
+const ARTIA_ACTIVITIES_PAGE_SIZE = 25;
+
+function extrairDataConclusaoArtia(a: ArtiaActivityV2Node): string | null {
+  const candidates = [a.actualEnd, a.customStatusEnteredAt, a.updatedAt];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const match = String(raw).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+function extrairChaveOrdenacaoConclusao(a: ArtiaActivityV2Node): string {
+  const actual = a.actualEnd?.trim().match(/^(\d{4}-\d{2}-\d{2})/)?.[1] ?? '';
+  const entered = a.customStatusEnteredAt?.trim() ?? '';
+  const updated = a.updatedAt?.trim() ?? '';
+  const dataPrincipal = actual || entered.slice(0, 10) || updated.slice(0, 10) || '0000-00-00';
+  return `${dataPrincipal}|${entered || updated || '0000-00-00'}|${String(a.id).padStart(12, '0')}`;
+}
+
+/**
+ * Lista as últimas atividades concluídas no Artia ordenadas por data de conclusão (mais recentes primeiro),
+ * paginadas (padrão 10 por página). COLABORADOR vê estritamente as suas; TECH_LEAD pode filtrar por colaborador ou ver a conta.
+ */
+export async function listarAtividadesConcluidasArtia(params: {
+  alvoUsuario?: { email?: string | null; nome: string } | null;
+  page?: number;
+  pageSize?: number;
+  busca?: string | null;
+  forceRefresh?: boolean;
+}): Promise<ArtiaCompletedPageResult> {
+  const accountId = getConfiguredAccountIdInt();
+  const page = Math.max(1, Math.min(100, params.page ?? 1));
+  const pageSize = Math.max(1, Math.min(25, params.pageSize ?? 10));
+  const busca = params.busca?.trim() || '';
+  const alvoKey = params.alvoUsuario
+    ? `${(params.alvoUsuario.email ?? '').trim().toLowerCase()}::${normalizeText(params.alvoUsuario.nome)}`
+    : 'all';
+  const cacheKey = `${alvoKey}::p=${page}::s=${pageSize}::q=${normalizeText(busca)}`;
+
+  const now = Date.now();
+  const cached = cachedCompletedPages.get(cacheKey);
+  const stale = obterStaleSeDisponivel(cached);
+  if (!params.forceRefresh && cached && cached.expiresAtMs > now) {
+    return cached.data;
+  }
+
+  const emVoo = inFlightCompletedPages.get(cacheKey);
+  if (emVoo) return emVoo;
+
+  const runner = (async (): Promise<ArtiaCompletedPageResult> => {
+    try {
+  const [meta, orgUsers] = await Promise.all([
+    obterMetadadosArtia(params.forceRefresh),
+    params.alvoUsuario
+      ? listarUsuariosOrganizacaoArtia(params.forceRefresh)
+      : Promise.resolve([] as ArtiaOrgUser[]),
+  ]);
+
+  const closingStatusIds = meta.customStatuses
+    .filter((s) => s.closesActivity)
+    .map((s) => s.id);
+
+  if (closingStatusIds.length === 0) {
+    return {
+      accountId,
+      page,
+      pageSize,
+      totalCount: 0,
+      totalPages: 1,
+      atividades: [],
+    };
+  }
+
+  let matchedUser: ArtiaOrgUser | undefined;
+  let userAccountIds: number[] = [accountId];
+  if (params.alvoUsuario) {
+    matchedUser = encontrarUsuarioArtiaNaLista(orgUsers, params.alvoUsuario);
+    if (!matchedUser || !Number.isInteger(matchedUser.userId)) {
+      return {
+        accountId,
+        page,
+        pageSize,
+        totalCount: 0,
+        totalPages: 1,
+        atividades: [],
+      };
+    }
+    userAccountIds = Array.from(
+      new Set([
+        accountId,
+        ...(matchedUser.participants ?? [])
+          .filter(
+            (p) =>
+              (!p.state || p.state === 'active') &&
+              typeof p.accountId === 'number' &&
+              p.accountId > 0
+          )
+          .map((p) => p.accountId!),
+      ])
+    );
+  }
+
+  const queryCompleted = `
+    query ListCompletedArtiaActivities(
+      $accountId: Int!
+      $page: Int!
+      $filter: ActivityFilterV2Input
+    ) {
+      listingActivitiesV2(
+        accountId: $accountId
+        page: $page
+        sortBy: ACTUAL_END
+        sortType: DESC
+        filter: $filter
+      ) {
+        totalCount
+        totalPages
+        activities {
+          id
+          title
+          status
+          completedPercent
+          estimatedEffort
+          actualEffort
+          estimatedEnd
+          actualEnd
+          customStatusEnteredAt
+          updatedAt
+          folderId
+          customStatus {
+            id
+            statusName
+          }
+          responsible {
+            id
+            name
+          }
+        }
+      }
+    }
+  `;
+
+  const startIdx = (page - 1) * pageSize;
+  const endIdx = startIdx + pageSize;
+  let slicedItems: Array<{ accId: number; act: ArtiaActivityV2Node }> = [];
+  let totalCount = 0;
+
+  if (userAccountIds.length === 1) {
+    const filter: Record<string, unknown> = {
+      customStatusIds: closingStatusIds,
+    };
+    if (matchedUser) {
+      filter.participantUserIds = [matchedUser.userId];
+    }
+    if (busca) {
+      filter.title = busca;
+    }
+
+    const firstArtiaPage = Math.floor(startIdx / ARTIA_ACTIVITIES_PAGE_SIZE) + 1;
+    const lastArtiaPage = Math.floor((endIdx - 1) / ARTIA_ACTIVITIES_PAGE_SIZE) + 1;
+    const pagesToFetch: number[] = [];
+    for (let p = firstArtiaPage; p <= lastArtiaPage; p += 1) {
+      pagesToFetch.push(p);
+    }
+
+    const responses = await Promise.all(
+      pagesToFetch.map((p) =>
+        callArtiaGraphQL<{
+          listingActivitiesV2?: {
+            totalCount?: number;
+            totalPages?: number;
+            activities?: ArtiaActivityV2Node[];
+          };
+        }>(queryCompleted, { accountId, page: p, filter })
+      )
+    );
+
+    totalCount = responses[0]?.listingActivitiesV2?.totalCount ?? 0;
+    const combined: ArtiaActivityV2Node[] = [];
+    for (const r of responses) {
+      combined.push(...(r.listingActivitiesV2?.activities ?? []));
+    }
+    const localOffset = startIdx - (firstArtiaPage - 1) * ARTIA_ACTIVITIES_PAGE_SIZE;
+    slicedItems = combined
+      .slice(localOffset, localOffset + pageSize)
+      .map((act) => ({ accId: accountId, act }));
+  } else {
+    // Usuário participa de múltiplos grupos: coleta páginas necessárias até endIdx e mescla ordenando por conclusão
+    const pagesNeeded = Math.min(Math.ceil(endIdx / ARTIA_ACTIVITIES_PAGE_SIZE), 5);
+    const porConta = await Promise.all(
+      userAccountIds.map(async (accId) => {
+        const filter: Record<string, unknown> = {
+          customStatusIds: closingStatusIds,
+        };
+        if (matchedUser) {
+          if (accId === accountId) {
+            filter.participantUserIds = [matchedUser.userId];
+          } else {
+            filter.responsibleUserIds = [matchedUser.userId];
+          }
+        }
+        if (busca) {
+          filter.title = busca;
+        }
+        try {
+          const first = await callArtiaGraphQL<{
+            listingActivitiesV2?: {
+              totalCount?: number;
+              totalPages?: number;
+              activities?: ArtiaActivityV2Node[];
+            };
+          }>(queryCompleted, { accountId: accId, page: 1, filter });
+
+          const accTotal = first.listingActivitiesV2?.totalCount ?? 0;
+          const maxP = Math.min(first.listingActivitiesV2?.totalPages ?? 1, pagesNeeded);
+          const acts: ArtiaActivityV2Node[] = [...(first.listingActivitiesV2?.activities ?? [])];
+
+          if (maxP > 1) {
+            const extraPages: number[] = [];
+            for (let p = 2; p <= maxP; p += 1) extraPages.push(p);
+            const rest = await Promise.all(
+              extraPages.map((p) =>
+                callArtiaGraphQL<{
+                  listingActivitiesV2?: { activities?: ArtiaActivityV2Node[] };
+                }>(queryCompleted, { accountId: accId, page: p, filter })
+              )
+            );
+            for (const r of rest) {
+              acts.push(...(r.listingActivitiesV2?.activities ?? []));
+            }
+          }
+
+          return { accId, total: accTotal, acts };
+        } catch (err) {
+          if (accId === accountId) throw err;
+          return { accId, total: 0, acts: [] as ArtiaActivityV2Node[] };
+        }
+      })
+    );
+
+    const uniqueById = new Map<string, { accId: number; act: ArtiaActivityV2Node }>();
+    for (const bloco of porConta) {
+      totalCount += bloco.total;
+      for (const act of bloco.acts) {
+        const idStr = String(act.id);
+        if (!uniqueById.has(idStr)) {
+          uniqueById.set(idStr, { accId: bloco.accId, act });
+        }
+      }
+    }
+
+    const ordenadas = Array.from(uniqueById.values()).sort((a, b) =>
+      extrairChaveOrdenacaoConclusao(b.act).localeCompare(extrairChaveOrdenacaoConclusao(a.act))
+    );
+    slicedItems = ordenadas.slice(startIdx, endIdx);
+  }
+
+  // Resolve nomes das pastas apenas para os itens da página atual (máx. 10)
+  const folderIds = Array.from(
+    new Set(
+      slicedItems
+        .map(({ act }) => act.folderId)
+        .filter((fid): fid is number => typeof fid === 'number' && fid > 0)
+    )
+  );
+  const folderMap = new Map<number, string>();
+  await Promise.all(
+    folderIds.map(async (fid) => {
+      const info = await obterDetalhePastaArtia(fid);
+      if (info?.name) folderMap.set(fid, info.name);
+    })
+  );
+
+  const matchedUserNorm = matchedUser ? normalizeText(matchedUser.name) : '';
+  const atividades: ArtiaCompletedActivity[] = slicedItems.map(({ accId, act: a }) => {
+    const folderId = a.folderId ?? null;
+    const responsavelNome = a.responsible?.name?.trim() || null;
+    const ehResponsavel = Boolean(
+      matchedUser &&
+        ((responsavelNome !== null && normalizeText(responsavelNome) === matchedUserNorm) ||
+          (a.responsible?.id !== undefined &&
+            a.responsible?.id !== null &&
+            String(a.responsible.id) === String(matchedUser.userId)))
+    );
+    const glpiTicketId = extrairGlpiTicketId(a.title || '');
+    const linkGlpi = glpiTicketId ? buildGlpiTicketUrl(glpiTicketId) : null;
+
+    return {
+      artiaActivityId: String(a.id),
+      accountId: accId,
+      folderId,
+      pasta: folderId ? folderMap.get(folderId) ?? null : null,
+      titulo: (a.title || '').trim(),
+      statusArtia: a.customStatus?.statusName?.trim() || 'Concluído',
+      customStatusId:
+        a.customStatus?.id !== undefined && a.customStatus?.id !== null
+          ? Number.parseInt(String(a.customStatus.id), 10) || null
+          : null,
+      percentualConcluido:
+        typeof a.completedPercent === 'number' ? a.completedPercent : 100,
+      esforcoEstimado:
+        typeof a.estimatedEffort === 'number' ? a.estimatedEffort : null,
+      esforcoReal: typeof a.actualEffort === 'number' ? a.actualEffort : null,
+      prazoEstimado: a.estimatedEnd || null,
+      dataConclusao: extrairDataConclusaoArtia(a),
+      responsavelArtia: responsavelNome,
+      ehResponsavel,
+      glpiTicketId,
+      linkGlpi,
+      linkArtia: buildArtiaActivityUrl(accId, a.id, folderId),
+    };
+  });
+
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const resultado: ArtiaCompletedPageResult = {
+    accountId,
+    page,
+    pageSize,
+    totalCount,
+    totalPages,
+    atividades,
+  };
+
+  setBoundedMap(
+    cachedCompletedPages,
+    cacheKey,
+    criarEntradaCache(resultado, COMPLETED_CACHE_TTL_MS)
+  );
+  return resultado;
+    } catch (err) {
+      if (stale && isErroTransitorioArtia(err)) {
+        return stale;
+      }
+      throw err;
+    }
+  })();
+
+  inFlightCompletedPages.set(cacheKey, runner);
+  try {
+    return await runner;
+  } finally {
+    inFlightCompletedPages.delete(cacheKey);
   }
 }
 
@@ -1797,28 +2483,47 @@ export async function verificarAtividadesArtiaConcluidas(
 
 async function listarEquipesArtiaRaw(forceRefresh = false): Promise<ArtiaRawTeam[]> {
   const now = Date.now();
+  const stale = obterStaleSeDisponivel(cachedArtiaTeams);
   if (!forceRefresh && cachedArtiaTeams && cachedArtiaTeams.expiresAtMs > now) {
-    return cachedArtiaTeams.teams;
+    return cachedArtiaTeams.data;
   }
-  const res = await callArtiaGraphQL<{ listingTeams?: ArtiaRawTeam[] }>(`
-    query ListArtiaTeams {
-      listingTeams {
-        id
-        name
-        responsible {
-          id
-          name
+  if (inFlightArtiaTeamsPromise) {
+    return inFlightArtiaTeamsPromise;
+  }
+
+  const runner = (async (): Promise<ArtiaRawTeam[]> => {
+    try {
+      const res = await callArtiaGraphQL<{ listingTeams?: ArtiaRawTeam[] }>(`
+        query ListArtiaTeams {
+          listingTeams {
+            id
+            name
+            responsible {
+              id
+              name
+            }
+            members {
+              id
+              name
+            }
+          }
         }
-        members {
-          id
-          name
-        }
+      `);
+      const teams = res.listingTeams ?? [];
+      cachedArtiaTeams = criarEntradaCache(teams, ARTIA_TEAMS_META_TTL_MS);
+      return teams;
+    } catch (err) {
+      if (stale && isErroTransitorioArtia(err)) {
+        return stale;
       }
+      throw err;
     }
-  `);
-  const teams = res.listingTeams ?? [];
-  cachedArtiaTeams = { teams, expiresAtMs: Date.now() + ARTIA_TEAMS_META_TTL_MS };
-  return teams;
+  })();
+
+  inFlightArtiaTeamsPromise = runner.finally(() => {
+    inFlightArtiaTeamsPromise = null;
+  });
+  return inFlightArtiaTeamsPromise;
 }
 
 function nomeCombina(a: string, b: string): boolean {
@@ -1959,6 +2664,7 @@ export async function listarAtividadesEquipeArtia(
   const cacheKey = `${solicitante.id}::${teamId ?? 'default'}`;
   const now = Date.now();
   const cached = cachedTeamResults.get(cacheKey);
+  const stale = obterStaleSeDisponivel(cached);
   if (!forceRefresh && cached && cached.expiresAtMs > now) {
     return cached.data;
   }
@@ -1969,6 +2675,7 @@ export async function listarAtividadesEquipeArtia(
   }
 
   const runner = (async (): Promise<ArtiaTeamListResult> => {
+    try {
     const accountId = getConfiguredAccountIdInt();
     const scope = await resolverEquipeDoUsuarioArtia(
       solicitante,
@@ -2014,11 +2721,18 @@ export async function listarAtividadesEquipeArtia(
       atividadesGerais: Array.from(uniqueMap.values()),
     };
 
-    cachedTeamResults.set(cacheKey, {
-      data,
-      expiresAtMs: Date.now() + TEAM_CACHE_TTL_MS,
-    });
+    setBoundedMap(
+      cachedTeamResults,
+      cacheKey,
+      criarEntradaCache(data, TEAM_CACHE_TTL_MS)
+    );
     return data;
+    } catch (err) {
+      if (stale && isErroTransitorioArtia(err)) {
+        return stale;
+      }
+      throw err;
+    }
   })();
 
   const tracked = runner.finally(() => {
@@ -2438,6 +3152,7 @@ export async function listarHorasSprintsArtia(
   const cacheKey = `${mesAno}::${solicitante?.id ?? 'default'}`;
   const now = Date.now();
   const cached = cachedSprintResults.get(cacheKey);
+  const stale = obterStaleSeDisponivel(cached);
   if (!forceRefresh && cached && cached.expiresAtMs > now) {
     return cached.data;
   }
@@ -2446,9 +3161,16 @@ export async function listarHorasSprintsArtia(
   const emAndamento = inFlightSprintPromises.get(cacheKey);
   if (emAndamento) return emAndamento;
 
-  const varredura = varrerHorasSprintsArtia(mesAno, cacheKey, solicitante).finally(() => {
-    inFlightSprintPromises.delete(cacheKey);
-  });
+  const varredura = varrerHorasSprintsArtia(mesAno, cacheKey, solicitante)
+    .catch((err) => {
+      if (stale && isErroTransitorioArtia(err)) {
+        return stale;
+      }
+      throw err;
+    })
+    .finally(() => {
+      inFlightSprintPromises.delete(cacheKey);
+    });
   inFlightSprintPromises.set(cacheKey, varredura);
   return varredura;
 }
@@ -2658,17 +3380,22 @@ async function varrerHorasSprintsArtia(
     funcionarios,
   };
 
-  cachedSprintResults.set(cacheKey, { data, expiresAtMs: Date.now() + TEAM_CACHE_TTL_MS });
+  setBoundedMap(
+    cachedSprintResults,
+    cacheKey,
+    criarEntradaCache(data, TEAM_CACHE_TTL_MS)
+  );
   return data;
 }
 
 /**
  * A conta de serviço escreve no Artia em nome de quem vincula o link. COLABORADOR só pode
- * vincular atividades do Artia em que participa. Retorna a mensagem de erro, ou null se permitido.
+ * atuar em atividades do Artia em que participa. Retorna a mensagem de erro, ou null se permitido.
  */
 export async function verificarAcessoAtividadeArtia(
   user: { perfil: Perfil; nome: string; email: string },
-  linkArtia: string
+  linkArtia: string,
+  options: { permitirConcluidas?: boolean } = {}
 ): Promise<string | null> {
   if (user.perfil !== Perfil.COLABORADOR) return null;
 
@@ -2678,13 +3405,63 @@ export async function verificarAcessoAtividadeArtia(
   }
 
   try {
-    const { atividades } = await listarAtividadesPendentesArtia({
+    const { atividades, artiaUser } = await listarAtividadesPendentesArtia({
       email: user.email,
       nome: user.nome,
     });
-    return atividades.some((a) => a.artiaActivityId === artiaActivityId)
-      ? null
-      : 'Você só pode vincular atividades do Artia em que participa e que não estejam concluídas.';
+    if (atividades.some((a) => a.artiaActivityId === artiaActivityId)) {
+      return null;
+    }
+
+    if (options.permitirConcluidas && artiaUser) {
+      const show = await callArtiaGraphQL<{
+        showActivity?: {
+          id?: string;
+          responsible?: { id?: string | number | null } | null;
+          participants?: Array<{
+            id?: string | number | null;
+            email?: string | null;
+          }> | null;
+        } | null;
+      }>(
+        `
+          query VerifyArtiaActivityParticipant($id: ID!) {
+            showActivity(id: $id) {
+              id
+              responsible {
+                id
+              }
+              participants {
+                id
+                email
+              }
+            }
+          }
+        `,
+        { id: artiaActivityId }
+      );
+      const act = show.showActivity;
+      if (act) {
+        const userIdStr = String(artiaUser.userId);
+        const userEmailNorm = (artiaUser.email ?? user.email ?? '').trim().toLowerCase();
+        const ehResp =
+          act.responsible?.id !== undefined &&
+          act.responsible?.id !== null &&
+          String(act.responsible.id) === userIdStr;
+        const ehPart = (act.participants ?? []).some(
+          (p) =>
+            (p.id !== undefined && p.id !== null && String(p.id) === userIdStr) ||
+            (Boolean(userEmailNorm) &&
+              (p.email ?? '').trim().toLowerCase() === userEmailNorm)
+        );
+        if (ehResp || ehPart) {
+          return null;
+        }
+      }
+      return 'Você só pode acessar ou modificar atividades do Artia em que participa.';
+    }
+
+    return 'Você só pode vincular atividades do Artia em que participa e que não estejam concluídas.';
   } catch {
     return 'Não foi possível confirmar no Artia que você participa desta atividade. Tente novamente.';
   }
@@ -2871,9 +3648,20 @@ export async function validarCamposApontamentoArtia(input: {
 }): Promise<{
   customFields: Array<{ hashField: string; value: string }>;
   kindOfHours: 'normal' | 'extra';
+  autorizadoFieldHash: string | null;
+  autorizadoValorEsperado: string;
 }> {
   const meta = await obterMetadadosArtia();
-  return montarCamposPersonalizadosApontamento(meta.timeEntryFields, input);
+  const resultado = montarCamposPersonalizadosApontamento(meta.timeEntryFields, input);
+  const { autorizadoHash } = extrairHashesCustomFields(meta.timeEntryFields);
+  const autorizadoValorEsperado = autorizadoHash
+    ? (resultado.customFields.find((c) => c.hashField === autorizadoHash)?.value ?? '')
+    : '';
+  return {
+    ...resultado,
+    autorizadoFieldHash: autorizadoHash ?? null,
+    autorizadoValorEsperado,
+  };
 }
 
 async function enviarTimeEntryArtia(params: {
@@ -2887,12 +3675,13 @@ async function enviarTimeEntryArtia(params: {
   autorizadoPor: string | null;
   justificativa: string | null;
   ator?: { nome: string; email: string };
-}): Promise<{ artiaTimeEntryId: string | null }> {
-  const { customFields, kindOfHours } = await validarCamposApontamentoArtia({
-    tipoApontamento: params.tipoApontamento,
-    autorizadoPor: params.autorizadoPor,
-    justificativa: params.justificativa,
-  });
+}): Promise<{ artiaTimeEntryId: string | null; avisoAutorizador?: string | null }> {
+  const { customFields, kindOfHours, autorizadoFieldHash, autorizadoValorEsperado } =
+    await validarCamposApontamentoArtia({
+      tipoApontamento: params.tipoApontamento,
+      autorizadoPor: params.autorizadoPor,
+      justificativa: params.justificativa,
+    });
 
   if (!params.ator) {
     const err = new Error(
@@ -2912,7 +3701,12 @@ async function enviarTimeEntryArtia(params: {
   const createdBy = artiaAtor.email;
 
   try {
-    const result = await callArtiaGraphQL<{ createTimeEntry?: { id?: string } }>(
+    const result = await callArtiaGraphQL<{
+      createTimeEntry?: {
+        id?: string;
+        customField?: Array<{ hashField?: string | null; value?: string | null }> | null;
+      };
+    }>(
       `
         mutation RegisterFlowSyncTimeEntry(
           $accountId: Int!
@@ -2937,6 +3731,10 @@ async function enviarTimeEntryArtia(params: {
             customField: $customField
           ) {
             id
+            customField {
+              hashField
+              value
+            }
           }
         }
       `,
@@ -2953,12 +3751,74 @@ async function enviarTimeEntryArtia(params: {
       }
     );
 
+    const artiaTimeEntryId = result.createTimeEntry?.id
+      ? String(result.createTimeEntry.id)
+      : null;
+
+    // A mutação createTimeEntry do Artia ignora "" em campos select e preenche a 1ª opção da lista;
+    // updateTimeEntry respeita "" e garante Autorizado_por vazio fora de Hora Extra (ou o valor exato escolhido).
+    let avisoAutorizador: string | null = null;
+    if (artiaTimeEntryId && autorizadoFieldHash) {
+      const gravadoAut = result.createTimeEntry?.customField?.find(
+        (c) => c.hashField === autorizadoFieldHash
+      )?.value;
+      const precisaAjustarAutorizador =
+        typeof gravadoAut !== 'string' || gravadoAut.trim() !== autorizadoValorEsperado;
+
+      if (precisaAjustarAutorizador) {
+        try {
+          const upd = await callArtiaGraphQL<{
+            updateTimeEntry?: {
+              id?: string;
+              customField?: Array<{ hashField?: string | null; value?: string | null }> | null;
+            };
+          }>(
+            `
+              mutation SyncArtiaTimeEntryAuthorizer(
+                $id: ID!
+                $accountId: Int!
+                $updateBy: String
+                $customField: [OrganizationCustomFieldsInput!]
+              ) {
+                updateTimeEntry(
+                  id: $id
+                  accountId: $accountId
+                  updateBy: $updateBy
+                  customField: $customField
+                ) {
+                  id
+                  customField {
+                    hashField
+                    value
+                  }
+                }
+              }
+            `,
+            {
+              id: artiaTimeEntryId,
+              accountId: params.accountId,
+              updateBy: createdBy,
+              customField: customFields,
+            }
+          );
+
+          const valorFinal = upd.updateTimeEntry?.customField?.find(
+            (c) => c.hashField === autorizadoFieldHash
+          )?.value;
+          if (typeof valorFinal !== 'string' || valorFinal.trim() !== autorizadoValorEsperado) {
+            avisoAutorizador =
+              'O Artia manteve um valor inesperado no campo "Autorizado_por". Edite o apontamento para revalidar.';
+          }
+        } catch (err) {
+          avisoAutorizador = `Horas registradas (#${artiaTimeEntryId}), mas não foi possível ajustar o campo "Autorizado_por" no Artia: ${sanitizeString(
+            err instanceof Error ? err.message : 'erro desconhecido'
+          )}`;
+        }
+      }
+    }
+
     invalidarCacheArtia();
-    return {
-      artiaTimeEntryId: result.createTimeEntry?.id
-        ? String(result.createTimeEntry.id)
-        : null,
-    };
+    return { artiaTimeEntryId, avisoAutorizador };
   } catch (err) {
     // Tempo esgotado não significa que falhou: o Artia pode ter gravado e só demorado a responder.
     if (err instanceof Error && err.name === 'AbortError') {
@@ -2978,7 +3838,9 @@ export async function apontarHorasNoArtia(
   atividade: Atividade,
   usuarioId: string,
   ator?: { nome: string; email: string }
-): Promise<ArtiaSyncResult & { artiaTimeEntryId?: string | null }> {
+): Promise<
+  ArtiaSyncResult & { artiaTimeEntryId?: string | null; avisoAutorizador?: string | null }
+> {
   const agora = new Date();
   const artiaActivityId = atividade.linkArtia
     ? extrairIdAtividadeArtia(atividade.linkArtia)
@@ -3000,7 +3862,7 @@ export async function apontarHorasNoArtia(
       );
     }
 
-    const { artiaTimeEntryId } = await enviarTimeEntryArtia({
+    const { artiaTimeEntryId, avisoAutorizador } = await enviarTimeEntryArtia({
       accountId,
       activityId: artiaActivityIdInt,
       dataIso,
@@ -3047,6 +3909,7 @@ export async function apontarHorasNoArtia(
       sucesso: true,
       status: StatusSyncArtia.SINCRONIZADO,
       artiaTimeEntryId,
+      avisoAutorizador,
       sincronizadoEm: agora,
     };
   } catch (err) {
@@ -3174,7 +4037,7 @@ async function resolverTitulosAtividadesArtia(
   for (const id of Array.from(new Set(activityIds)).filter((n) => n > 0)) {
     const cached = cachedActivityTitles.get(id);
     if (cached && cached.expiresAtMs > now) {
-      result.set(id, { title: cached.title, folderId: cached.folderId });
+      result.set(id, cached.data);
     } else {
       missing.push(id);
     }
@@ -3202,15 +4065,20 @@ async function resolverTitulosAtividadesArtia(
           const title = res.showActivity?.title?.trim();
           const folderId = res.showActivity?.folderId ?? null;
           if (title) {
-            cachedActivityTitles.set(id, {
-              title,
-              folderId,
-              expiresAtMs: Date.now() + METADATA_CACHE_TTL_MS,
-            });
-            result.set(id, { title, folderId });
+            const info = { title, folderId };
+            setBoundedMap(
+              cachedActivityTitles,
+              id,
+              criarEntradaCache(info, METADATA_CACHE_TTL_MS),
+              MAX_DETAIL_CACHE_ENTRIES
+            );
+            result.set(id, info);
           }
         } catch {
-          // Ignora falha individual de título para não bloquear a listagem de horas
+          const stale = obterStaleSeDisponivel(cachedActivityTitles.get(id));
+          if (stale) {
+            result.set(id, stale);
+          }
         }
       })
     );
@@ -3224,9 +4092,12 @@ async function resolverTitulosAtividadesArtia(
  */
 export async function listarApontamentosAtividadeArtia(
   artiaActivityId: string,
-  options?: { filterArtiaUserId?: number | null }
+  options?: { filterArtiaUserId?: number | null; accountId?: number | null }
 ): Promise<ArtiaLiveTimeEntry[]> {
-  const accountId = getConfiguredAccountIdInt();
+  const accountId =
+    typeof options?.accountId === 'number' && options.accountId > 0
+      ? options.accountId
+      : await resolverAccountIdAtividadeArtia(artiaActivityId);
   const activityId = Number.parseInt(artiaActivityId, 10);
   if (!Number.isInteger(activityId) || activityId <= 0) {
     throw new Error('ID numérico da atividade Artia inválido.');
@@ -3405,6 +4276,287 @@ export async function listarApontamentosContaArtia(params: {
     totalPages: Math.max(1, res.listingTimeEntriesV2?.totalPages ?? 1),
     totalHorasPagina,
   };
+}
+
+/**
+ * Lista todos os apontamentos de um mês no Artia (com cache 60s + single-flight + stale-on-error)
+ * para alimentar a barra de progresso mensal, o calendário de apontamentos e a visão do Tech Lead.
+ */
+export async function listarApontamentosMesArtia(params: {
+  dataInicio: string;
+  dataFim: string;
+  filterArtiaUserId?: number | null;
+  accountIdsExtras?: number[];
+  forceRefresh?: boolean;
+}): Promise<ArtiaMonthTimeEntriesResult> {
+  const accountId = getConfiguredAccountIdInt();
+  const userKey =
+    typeof params.filterArtiaUserId === 'number' && params.filterArtiaUserId > 0
+      ? String(params.filterArtiaUserId)
+      : 'all';
+  const extrasKey = (params.accountIdsExtras ?? [])
+    .filter((n) => Number.isInteger(n) && n > 0)
+    .sort((a, b) => a - b)
+    .join(',');
+  const cacheKey = `${params.dataInicio}..${params.dataFim}::u=${userKey}::a=${extrasKey}`;
+
+  const now = Date.now();
+  const cached = cachedMonthEntries.get(cacheKey);
+  const stale = obterStaleSeDisponivel(cached);
+  if (!params.forceRefresh && cached && cached.expiresAtMs > now) {
+    return cached.data;
+  }
+
+  const emVoo = inFlightMonthEntries.get(cacheKey);
+  if (emVoo) return emVoo;
+
+  const runner = (async (): Promise<ArtiaMonthTimeEntriesResult> => {
+    try {
+      const [orgUsers, meta] = await Promise.all([
+        listarUsuariosOrganizacaoArtia(params.forceRefresh).catch(() => [] as ArtiaOrgUser[]),
+        obterMetadadosArtia(params.forceRefresh).catch(() => null),
+      ]);
+
+      const userMap = new Map<number, string>();
+      for (const u of orgUsers) {
+        if (Number.isInteger(u.userId) && u.name?.trim()) {
+          userMap.set(u.userId, u.name.trim());
+        }
+      }
+      const hashes = extrairHashesCustomFields(meta?.timeEntryFields);
+
+      // Descobre contas/grupos ativos do usuário (ou extras informados) para não perder horas em outros grupos
+      const accountsSet = new Set<number>([accountId]);
+      for (const extra of params.accountIdsExtras ?? []) {
+        if (Number.isInteger(extra) && extra > 0) accountsSet.add(extra);
+      }
+      if (typeof params.filterArtiaUserId === 'number' && params.filterArtiaUserId > 0) {
+        const matched = orgUsers.find((u) => u.userId === params.filterArtiaUserId);
+        for (const p of matched?.participants ?? []) {
+          if ((!p.state || p.state === 'active') && typeof p.accountId === 'number' && p.accountId > 0) {
+            accountsSet.add(p.accountId);
+          }
+        }
+      }
+      const accountIds = Array.from(accountsSet).slice(0, 6);
+
+      const queryPage = `
+        query ListMonthCalendarTimeEntries(
+          $accountId: Int!
+          $page: Int!
+          $filter: TimeEntriesFilterInput
+        ) {
+          listingTimeEntriesV2(
+            accountId: $accountId
+            page: $page
+            sortBy: DATE_AT
+            sortType: ASC
+            filter: $filter
+          ) {
+            totalPages
+            timeEntries {
+              id
+              activityId
+              folderId
+              userId
+              dateAt
+              startTime
+              endTime
+              duration
+              observation
+              registeredBy {
+                name
+              }
+              customField {
+                hashField
+                value
+              }
+            }
+          }
+        }
+      `;
+
+      const filter: Record<string, unknown> = {
+        dateAt: { from: params.dataInicio, to: params.dataFim },
+      };
+      if (typeof params.filterArtiaUserId === 'number' && params.filterArtiaUserId > 0) {
+        filter.ownerUserIds = [params.filterArtiaUserId];
+      }
+
+      const dedup = new Map<string, { accId: number; node: RawArtiaTimeEntryNode }>();
+
+      const listarConta = async (accId: number) => {
+        try {
+          const first = await callArtiaGraphQL<{
+            listingTimeEntriesV2?: {
+              totalPages?: number;
+              timeEntries?: RawArtiaTimeEntryNode[];
+            };
+          }>(queryPage, { accountId: accId, page: 1, filter });
+
+          for (const node of first.listingTimeEntriesV2?.timeEntries ?? []) {
+            if (node.id && !dedup.has(String(node.id))) {
+              dedup.set(String(node.id), { accId, node });
+            }
+          }
+
+          const totalPages = Math.min(first.listingTimeEntriesV2?.totalPages ?? 1, MAX_ARTIA_PAGES);
+          for (let page = 2; page <= totalPages; page += 1) {
+            const res = await callArtiaGraphQL<{
+              listingTimeEntriesV2?: { timeEntries?: RawArtiaTimeEntryNode[] };
+            }>(queryPage, { accountId: accId, page, filter });
+            for (const node of res.listingTimeEntriesV2?.timeEntries ?? []) {
+              if (node.id && !dedup.has(String(node.id))) {
+                dedup.set(String(node.id), { accId, node });
+              }
+            }
+          }
+        } catch (err) {
+          if (accId === accountId) throw err;
+        }
+      };
+
+      await Promise.all(accountIds.map((accId) => listarConta(accId)));
+
+      const entriesList = Array.from(dedup.values());
+      const folderIds = Array.from(
+        new Set(
+          entriesList
+            .map((item) => item.node.folderId)
+            .filter((fid): fid is number => typeof fid === 'number' && fid > 0)
+        )
+      );
+      const folderMap = new Map<
+        number,
+        { name: string; path: string; destino: string; emSprint: boolean }
+      >();
+      for (let i = 0; i < folderIds.length; i += 6) {
+        const batch = folderIds.slice(i, i + 6);
+        const infos = await Promise.all(batch.map((fid) => obterDetalhePastaArtia(fid)));
+        batch.forEach((fid, idx) => {
+          const info = infos[idx];
+          if (info) folderMap.set(fid, info);
+        });
+      }
+
+      // Resolve títulos de atividades apenas quando o conjunto é compacto (ex.: visão individual)
+      const activityIds = Array.from(
+        new Set(
+          entriesList
+            .map((item) => item.node.activityId)
+            .filter((id): id is number => typeof id === 'number' && id > 0)
+        )
+      );
+      const activityTitles =
+        activityIds.length > 0 && activityIds.length <= 45
+          ? await resolverTitulosAtividadesArtia(accountId, activityIds)
+          : new Map<number, { title: string; folderId: number | null }>();
+
+      const apontamentos: ArtiaMonthCalendarEntry[] = entriesList
+        .map(({ accId, node }) => {
+          const base = mapRawArtiaTimeEntry(node, {
+            accountId: accId,
+            userMap,
+            hashes,
+            activityInfo: node.activityId ? activityTitles.get(node.activityId) ?? null : null,
+          });
+          const fInfo = node.folderId ? folderMap.get(node.folderId) : undefined;
+          return {
+            ...base,
+            folderId: node.folderId ?? null,
+            destino: fInfo?.destino ?? 'Sem pasta',
+            emSprint: fInfo?.emSprint ?? false,
+          };
+        })
+        .sort(
+          (a, b) =>
+            a.dateAt.localeCompare(b.dateAt) ||
+            (a.startTime ?? '').localeCompare(b.startTime ?? '') ||
+            a.id.localeCompare(b.id)
+        );
+
+      const resultado: ArtiaMonthTimeEntriesResult = {
+        accountId,
+        dataInicio: params.dataInicio,
+        dataFim: params.dataFim,
+        apontamentos,
+      };
+      setBoundedMap(
+        cachedMonthEntries,
+        cacheKey,
+        criarEntradaCache(resultado, TEAM_CACHE_TTL_MS)
+      );
+      return resultado;
+    } catch (err) {
+      if (stale && isErroTransitorioArtia(err)) {
+        return stale;
+      }
+      throw err;
+    }
+  })();
+
+  inFlightMonthEntries.set(cacheKey, runner);
+  try {
+    return await runner;
+  } finally {
+    inFlightMonthEntries.delete(cacheKey);
+  }
+}
+
+export async function listarMembrosEquipeArtiaResumo(
+  solicitante: { nome: string; email?: string | null; perfil: Perfil },
+  forceRefresh = false
+): Promise<
+  Array<{
+    artiaUserId: number;
+    nome: string;
+    email: string | null;
+    accountIds: number[];
+  }>
+> {
+  const [scope, orgUsers] = await Promise.all([
+    resolverEquipeDoUsuarioArtia(solicitante, undefined, forceRefresh).catch(() => null),
+    listarUsuariosOrganizacaoArtia(forceRefresh),
+  ]);
+
+  const ativos = orgUsers.filter((u) => !u.suspended && Number.isInteger(u.userId));
+  const membersOut: Array<{
+    artiaUserId: number;
+    nome: string;
+    email: string | null;
+    accountIds: number[];
+  }> = [];
+  const seen = new Set<number>();
+
+  const adicionar = (u: ArtiaOrgUser) => {
+    if (seen.has(u.userId)) return;
+    seen.add(u.userId);
+    const accountIds = (u.participants ?? [])
+      .filter((p) => (!p.state || p.state === 'active') && typeof p.accountId === 'number' && p.accountId > 0)
+      .map((p) => p.accountId!);
+    membersOut.push({
+      artiaUserId: u.userId,
+      nome: u.name.trim(),
+      email: u.email?.trim() || null,
+      accountIds,
+    });
+  };
+
+  if (scope && scope.membros.length > 0) {
+    for (const m of scope.membros) {
+      const match = encontrarUsuarioArtiaNaLista(ativos, { nome: m.nome });
+      if (match) adicionar(match);
+    }
+  }
+
+  // Garante que o próprio solicitante esteja incluído
+  const selfMatch = encontrarUsuarioArtiaNaLista(ativos, {
+    email: solicitante.email,
+    nome: solicitante.nome,
+  });
+  if (selfMatch) adicionar(selfMatch);
+
+  return membersOut;
 }
 
 /**
@@ -3630,26 +4782,275 @@ export async function apagarApontamentoNoArtia(params: {
   };
 }
 
+export function limparHtmlComentarioArtia(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\/\s*(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export async function listarComentariosAtividadeArtia(
+  artiaActivityId: string,
+  options?: { currentArtiaUserId?: number | null }
+): Promise<{ comentarios: ArtiaActivityComment[]; totalCount: number }> {
+  const activityId = Number.parseInt(artiaActivityId, 10);
+  if (!Number.isInteger(activityId) || activityId <= 0) {
+    throw new Error('ID numérico da atividade Artia inválido.');
+  }
+
+  const res = await callArtiaGraphQL<{
+    listingComments?: {
+      totalCount?: number | null;
+      items?: Array<{
+        id?: string | number;
+        content?: string | null;
+        createdAt?: string | null;
+        author?: { id?: string | number | null; name?: string | null } | null;
+        mentionedUsers?: Array<{ id?: string | number | null; name?: string | null }> | null;
+      }> | null;
+    } | null;
+  }>(
+    `
+      query ListArtiaActivityComments($activityId: Int!) {
+        listingComments(
+          page: 1
+          sortType: DESC
+          filter: { activityIds: [$activityId] }
+        ) {
+          totalCount
+          items {
+            id
+            content
+            createdAt
+            author {
+              id
+              name
+            }
+            mentionedUsers {
+              id
+              name
+            }
+          }
+        }
+      }
+    `,
+    { activityId }
+  );
+
+  const currentUserId = options?.currentArtiaUserId ?? null;
+  const items = res.listingComments?.items ?? [];
+  const comentarios: ArtiaActivityComment[] = items.map((item) => {
+    const authorIdRaw =
+      item.author?.id !== undefined && item.author?.id !== null
+        ? Number.parseInt(String(item.author.id), 10)
+        : Number.NaN;
+    const authorId = Number.isInteger(authorIdRaw) && authorIdRaw > 0 ? authorIdRaw : null;
+    const mentionedUsers = (item.mentionedUsers ?? [])
+      .map((u) => u.name?.trim() || '')
+      .filter(Boolean);
+
+    return {
+      id: String(item.id ?? ''),
+      content: limparHtmlComentarioArtia(item.content),
+      createdAt: item.createdAt ?? null,
+      authorId,
+      authorName: item.author?.name?.trim() || null,
+      mentionedUsers,
+      canDelete: Boolean(currentUserId && authorId === currentUserId),
+    };
+  });
+
+  return {
+    comentarios,
+    totalCount:
+      typeof res.listingComments?.totalCount === 'number'
+        ? res.listingComments.totalCount
+        : comentarios.length,
+  };
+}
+
+/**
+ * Lista usuários ativos que podem ser notificados em comentários da atividade (sem expor e-mails ao cliente).
+ * Participantes/responsável da atividade aparecem primeiro marcados com `naAtividade: true`.
+ */
+export async function listarUsuariosNotificaveisAtividadeArtia(
+  artiaActivityId: string,
+  currentArtiaUserId?: number | null
+): Promise<ArtiaCommentNotifiableUser[]> {
+  const [orgUsers, showRes] = await Promise.all([
+    listarUsuariosOrganizacaoArtia().catch(() => [] as ArtiaOrgUser[]),
+    callArtiaGraphQL<{
+      showActivity?: {
+        communityId?: number | null;
+        responsible?: { id?: string | number | null } | null;
+        participants?: Array<{ id?: string | number | null }> | null;
+      } | null;
+    }>(
+      `
+        query ListActivityParticipantsForNotify($id: ID!) {
+          showActivity(id: $id) {
+            communityId
+            responsible {
+              id
+            }
+            participants {
+              id
+            }
+          }
+        }
+      `,
+      { id: artiaActivityId }
+    ).catch(() => ({ showActivity: null })),
+  ]);
+
+  const act = showRes.showActivity;
+  const activityAccountId =
+    typeof act?.communityId === 'number' && act.communityId > 0
+      ? act.communityId
+      : getConfiguredAccountIdInt();
+
+  const memberIds = new Set<number>();
+  const addId = (raw: string | number | null | undefined) => {
+    if (raw === undefined || raw === null) return;
+    const n = Number.parseInt(String(raw), 10);
+    if (Number.isInteger(n) && n > 0) memberIds.add(n);
+  };
+  addId(act?.responsible?.id);
+  for (const p of act?.participants ?? []) {
+    addId(p.id);
+  }
+
+  const ativos = orgUsers.filter(
+    (u) =>
+      !u.suspended &&
+      Number.isInteger(u.userId) &&
+      u.userId > 0 &&
+      Boolean(u.name?.trim()) &&
+      u.userId !== currentArtiaUserId
+  );
+
+  const temParticipantsInfo = ativos.some(
+    (u) => Array.isArray(u.participants) && u.participants.length > 0
+  );
+
+  const elegiveis = ativos.filter((u) => {
+    if (memberIds.has(u.userId)) return true;
+    if (!temParticipantsInfo) return true;
+    return (u.participants ?? []).some(
+      (p) => p.accountId === activityAccountId && (!p.state || p.state === 'active')
+    );
+  });
+
+  const dedup = new Map<number, ArtiaCommentNotifiableUser>();
+  for (const u of elegiveis) {
+    if (!dedup.has(u.userId)) {
+      dedup.set(u.userId, {
+        userId: u.userId,
+        name: u.name.trim(),
+        naAtividade: memberIds.has(u.userId),
+      });
+    }
+  }
+
+  return Array.from(dedup.values()).sort((a, b) => {
+    if (a.naAtividade !== b.naAtividade) return a.naAtividade ? -1 : 1;
+    return a.name.localeCompare(b.name, 'pt-BR');
+  });
+}
+
+export async function resolverAccountIdAtividadeArtia(
+  artiaActivityId: string,
+  alvo?: { email?: string | null; nome: string }
+): Promise<number> {
+  const fallback = getConfiguredAccountIdInt();
+  if (alvo) {
+    const pendentes = await listarAtividadesPendentesArtia(alvo).catch(() => null);
+    const match = pendentes?.atividades.find((a) => a.artiaActivityId === artiaActivityId);
+    if (match && Number.isInteger(match.accountId) && match.accountId > 0) {
+      return match.accountId;
+    }
+  }
+  try {
+    const show = await callArtiaGraphQL<{
+      showActivity?: { communityId?: number | null } | null;
+    }>(
+      `
+        query ResolveArtiaActivityAccount($id: ID!) {
+          showActivity(id: $id) {
+            communityId
+          }
+        }
+      `,
+      { id: artiaActivityId }
+    );
+    const commId = show.showActivity?.communityId;
+    if (typeof commId === 'number' && Number.isInteger(commId) && commId > 0) {
+      return commId;
+    }
+  } catch {
+    // fallback para ARTIA_ACCOUNT_ID configurado
+  }
+  return fallback;
+}
+
 export async function comentarAtividadeArtia(params: {
   artiaActivityId: string;
   comentario: string;
   ator: { nome: string; email: string };
+  accountId?: number | null;
+  notificarUserIds?: number[];
 }): Promise<{ commentId: string | null }> {
   if (env.ARTIA_READ_ONLY) {
     throw new Error(ARTIA_READ_ONLY_MSG);
   }
-  const accountId = getConfiguredAccountIdInt();
+  const accountId =
+    typeof params.accountId === 'number' && Number.isInteger(params.accountId) && params.accountId > 0
+      ? params.accountId
+      : await resolverAccountIdAtividadeArtia(params.artiaActivityId, params.ator);
   const activityId = Number.parseInt(params.artiaActivityId, 10);
   if (!Number.isInteger(activityId) || activityId <= 0) {
     throw new Error('ID numérico da atividade Artia inválido.');
   }
 
-  const artiaAtor = await resolverUsuarioArtia(params.ator);
+  const orgUsers = await listarUsuariosOrganizacaoArtia();
+  const artiaAtor = encontrarUsuarioArtiaNaLista(orgUsers, params.ator);
   if (!artiaAtor?.email) {
     throw new Error(
       'Não foi possível localizar seu cadastro ativo (com e-mail) no Artia para publicar o comentário em seu nome.'
     );
   }
+
+  const uniqueNotifyIds = Array.from(
+    new Set(
+      (params.notificarUserIds ?? []).filter((id) => Number.isInteger(id) && id > 0)
+    )
+  ).slice(0, 30);
+
+  const usersToNotify: string[] = [];
+  for (const uid of uniqueNotifyIds) {
+    const target = orgUsers.find((u) => !u.suspended && u.userId === uid);
+    if (!target) {
+      const err = new Error(
+        `Usuário selecionado para notificação (#${uid}) não encontrado ou inativo no Artia.`
+      ) as Error & { statusCode?: number };
+      err.statusCode = 400;
+      throw err;
+    }
+    usersToNotify.push(target.email?.trim() || String(target.userId));
+  }
+
   const res = await callArtiaGraphQL<{ createComment?: { id?: string } }>(
     `
       mutation CreateArtiaActivityComment(
@@ -3658,6 +5059,7 @@ export async function comentarAtividadeArtia(params: {
         $object: String!
         $content: String!
         $createdBy: String
+        $users: [String!]
       ) {
         createComment(
           accountId: $accountId
@@ -3665,6 +5067,7 @@ export async function comentarAtividadeArtia(params: {
           object: $object
           content: $content
           createdBy: $createdBy
+          users: $users
         ) {
           id
         }
@@ -3675,7 +5078,8 @@ export async function comentarAtividadeArtia(params: {
       id: activityId,
       object: 'activity',
       content: params.comentario.trim(),
-      createdBy: artiaAtor.email,
+      createdBy: artiaAtor.email.trim(),
+      users: usersToNotify.length > 0 ? usersToNotify : undefined,
     }
   );
 
@@ -3683,36 +5087,117 @@ export async function comentarAtividadeArtia(params: {
   return { commentId: res.createComment?.id ? String(res.createComment.id) : null };
 }
 
+/**
+ * Exclui permanentemente um comentário de uma atividade no Artia (destroyComment).
+ * Verifica propriedade: o Artia permite exclusão apenas pelo próprio autor do comentário.
+ */
+export async function apagarComentarioAtividadeArtia(params: {
+  artiaActivityId: string;
+  commentId: string;
+  ator: { nome: string; email: string };
+}): Promise<{ deletedId: string }> {
+  if (env.ARTIA_READ_ONLY) {
+    const err = new Error(ARTIA_READ_ONLY_MSG) as Error & { statusCode?: number };
+    err.statusCode = 409;
+    throw err;
+  }
+  if (!/^\d+$/.test(params.commentId)) {
+    const err = new Error('ID do comentário no Artia deve ser numérico.') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const artiaAtor = await resolverUsuarioArtia(params.ator);
+  if (!artiaAtor) {
+    const err = new Error(
+      'Não foi possível localizar seu cadastro ativo no Artia para confirmar a autoria do comentário.'
+    ) as Error & { statusCode?: number };
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const { comentarios } = await listarComentariosAtividadeArtia(params.artiaActivityId, {
+    currentArtiaUserId: artiaAtor.userId,
+  });
+  const alvo = comentarios.find((c) => c.id === params.commentId);
+  if (!alvo) {
+    const err = new Error('Comentário não encontrado nesta atividade no Artia.') as Error & {
+      statusCode?: number;
+    };
+    err.statusCode = 404;
+    throw err;
+  }
+  if (alvo.authorId !== artiaAtor.userId) {
+    const err = new Error(
+      'Você só pode excluir os seus próprios comentários.'
+    ) as Error & { statusCode?: number };
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const commentIdInt = Number.parseInt(params.commentId, 10);
+  const res = await callArtiaGraphQL<{ destroyComment?: { id?: string | number } }>(
+    `
+      mutation DestroyArtiaActivityComment($id: Int!) {
+        destroyComment(id: $id) {
+          id
+        }
+      }
+    `,
+    { id: commentIdInt }
+  );
+
+  invalidarCacheArtia();
+  return { deletedId: String(res.destroyComment?.id ?? params.commentId) };
+}
+
 export async function alterarStatusAtividadeArtia(params: {
   artiaActivityId: string;
   customStatusId: number;
   folderId?: number | null;
+  accountId?: number | null;
 }): Promise<{ statusName: string; closesActivity: boolean }> {
   if (env.ARTIA_READ_ONLY) {
     throw new Error(ARTIA_READ_ONLY_MSG);
   }
-  const accountId = getConfiguredAccountIdInt();
   const meta = await obterMetadadosArtia();
   const statusDef = meta.customStatuses.find((s) => s.id === params.customStatusId);
   if (!statusDef) {
     throw new Error('Status informado não encontrado nos status ativos de atividade do Artia.');
   }
 
+  let accountId =
+    typeof params.accountId === 'number' && Number.isInteger(params.accountId) && params.accountId > 0
+      ? params.accountId
+      : getConfiguredAccountIdInt();
   let folderId = params.folderId ?? null;
-  if (!folderId) {
-    const show = await callArtiaGraphQL<{
-      showActivity?: { folderId?: number | null };
-    }>(
-      `
-        query ShowArtiaActivityFolder($accountId: Int!, $id: ID!) {
-          showActivity(accountId: $accountId, id: $id) {
-            folderId
+  if (!folderId || !params.accountId) {
+    try {
+      const show = await callArtiaGraphQL<{
+        showActivity?: { folderId?: number | null; communityId?: number | null };
+      }>(
+        `
+          query ShowArtiaActivityFolder($id: ID!) {
+            showActivity(id: $id) {
+              folderId
+              communityId
+            }
           }
-        }
-      `,
-      { accountId, id: params.artiaActivityId }
-    );
-    folderId = show.showActivity?.folderId ?? null;
+        `,
+        { id: params.artiaActivityId }
+      );
+      if (!folderId) {
+        folderId = show.showActivity?.folderId ?? null;
+      }
+      const commId = show.showActivity?.communityId;
+      if (!params.accountId && typeof commId === 'number' && Number.isInteger(commId) && commId > 0) {
+        accountId = commId;
+      }
+    } catch (err) {
+      if (!folderId) throw err;
+    }
   }
 
   if (!folderId || folderId <= 0) {
@@ -3788,11 +5273,11 @@ export async function apontarHorasDiretoNoArtia(params: {
     throw new Error(ARTIA_READ_ONLY_MSG);
   }
 
-  const accountId = getConfiguredAccountIdInt();
   const activityId = Number.parseInt(params.artiaActivityId, 10);
   if (!Number.isInteger(activityId) || activityId <= 0) {
     throw new Error('ID numérico da atividade Artia inválido.');
   }
+  const accountId = await resolverAccountIdAtividadeArtia(params.artiaActivityId, params.usuario);
 
   const lockKey = buildTimeEntryLockKey({
     usuarioId: params.usuario.id,
@@ -3811,7 +5296,7 @@ export async function apontarHorasDiretoNoArtia(params: {
   }
 
   try {
-    const { artiaTimeEntryId } = await enviarTimeEntryArtia({
+    const { artiaTimeEntryId, avisoAutorizador } = await enviarTimeEntryArtia({
       accountId,
       activityId,
       dataIso: params.dataApontamento,
@@ -3825,6 +5310,9 @@ export async function apontarHorasDiretoNoArtia(params: {
     });
 
     const avisos: string[] = [];
+    if (avisoAutorizador) {
+      avisos.push(avisoAutorizador);
+    }
     let commentId: string | null = null;
     let statusAtualizado: string | null = null;
     let statusClosesActivity: boolean | null = null;

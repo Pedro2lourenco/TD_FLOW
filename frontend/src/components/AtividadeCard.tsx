@@ -7,6 +7,7 @@ import {
   Edit3,
   ExternalLink,
   GitCommit,
+  MessageSquare,
   RefreshCw,
   Users,
 } from 'lucide-react';
@@ -33,6 +34,7 @@ export interface AtividadeCardProps {
   readonly onSyncArtia: (atividade: Atividade) => void;
   readonly onChangeArtiaStatus?: (atividade: Atividade, customStatusId: number) => void;
   readonly onChangeLocalStatus?: (atividade: Atividade, novoStatus: StatusAtividade) => void;
+  readonly onComment?: (atividade: Atividade) => void;
   readonly onLogHours?: (atividade: Atividade) => void;
   readonly onViewLogs?: (atividade: Atividade) => void;
 }
@@ -95,10 +97,14 @@ export const AtividadeCard: React.FC<AtividadeCardProps> = ({
   onSyncArtia,
   onChangeArtiaStatus,
   onChangeLocalStatus,
+  onComment,
   onLogHours,
 }) => {
   const isArtiaOnly = atividade.id.startsWith('artia:');
   const isReadOnly = readOnly || perfil === 'TV';
+  const canComment = Boolean(
+    perfil !== 'TV' && atividade.linkArtia && onComment
+  );
   const canLogHours = Boolean(
     perfil !== 'TV' && atividade.linkArtia && onLogHours
   );
@@ -339,6 +345,19 @@ export const AtividadeCard: React.FC<AtividadeCardProps> = ({
           >
             {STATUS_SHORT[atividade.status]}
           </span>
+        )}
+
+        {/* Ação direta para comentários na atividade (sem apontar horas) */}
+        {canComment && onComment && !tvLarge && (
+          <button
+            type="button"
+            onClick={() => onComment(atividade)}
+            title="Ver e adicionar comentários nesta atividade no Artia"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-container dark:bg-[#203342] hover:bg-surface-container-high dark:hover:bg-[#2F475A] text-on-surface dark:text-[#F0F5F8] font-medium transition cursor-pointer"
+          >
+            <MessageSquare className="h-3.5 w-3.5 text-primary dark:text-inverse-primary" />
+            <span>Comentar</span>
+          </button>
         )}
 
         {/* Ação direta para apontamento de horas */}

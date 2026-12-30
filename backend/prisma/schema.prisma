@@ -72,6 +72,12 @@ enum StatusConectividade {
   ERRO
 }
 
+enum TipoExcecaoCalendario {
+  FERIADO
+  MEIO_EXPEDIENTE
+  DIA_UTIL_NORMAL
+}
+
 model Usuario {
   id            String   @id @default(uuid()) @db.Uuid
   nome          String   @db.VarChar(120)
@@ -92,6 +98,7 @@ model Usuario {
   paineisAtualizados        Painel[]                @relation("PainelUltimaAtualizacaoPor")
   painelLogs                PainelLog[]
   painelPendenciasCriadas   PainelPendencia[]       @relation("PainelPendenciaCriadoPor")
+  excecoesCalendario        CalendarioExcecao[]
 
   @@index([perfil])
   @@map("usuarios")
@@ -314,4 +321,20 @@ model PainelLog {
   @@index([usuarioId])
   @@index([criadoEm(sort: Desc)])
   @@map("painel_logs")
+}
+
+model CalendarioExcecao {
+  id             String                @id @default(uuid()) @db.Uuid
+  data           String                @unique @db.VarChar(10)
+  tipo           TipoExcecaoCalendario
+  nome           String                @db.VarChar(120)
+  horasEsperadas Float                 @map("horas_esperadas")
+  criadoPorId    String?               @map("criado_por_id") @db.Uuid
+  criadoEm       DateTime              @default(now()) @map("criado_em")
+  atualizadoEm   DateTime              @updatedAt @map("atualizado_em")
+
+  criadoPor Usuario? @relation(fields: [criadoPorId], references: [id], onDelete: SetNull)
+
+  @@index([data])
+  @@map("calendario_excecoes")
 }

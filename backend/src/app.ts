@@ -11,6 +11,7 @@ import atividadesRoutes from './routes/atividades.routes';
 import logsRoutes from './routes/logs.routes';
 import usuariosRoutes from './routes/usuarios.routes';
 import artiaRoutes from './routes/artia.routes';
+import calendarioRoutes from './routes/calendario.routes';
 import paineisRoutes from './routes/paineis.routes';
 import { authenticate, requireRole } from './middleware/auth';
 import { addRealtimeClient } from './lib/realtime';
@@ -95,6 +96,7 @@ export function createApp() {
   app.use('/api/logs', logsRoutes);
   app.use('/api/usuarios', usuariosRoutes);
   app.use('/api/artia', artiaRoutes);
+  app.use('/api/calendario', calendarioRoutes);
   app.use('/api/paineis', paineisRoutes);
 
   // Tratamento global de erros sem vazar detalhes sensíveis

@@ -6,7 +6,8 @@ import { AUTH_COOKIE_NAME } from '../middleware/auth';
 export type RealtimeEventType =
   | 'atividade_atualizada'
   | 'apontamento_criado'
-  | 'artia_atualizado';
+  | 'artia_atualizado'
+  | 'calendario_atualizado';
 
 export interface RealtimeEvent {
   tipo: RealtimeEventType;
@@ -34,6 +35,9 @@ export function shouldDeliverEvent(
   client: Pick<RealtimeClient, 'userId' | 'perfil'>,
   event: RealtimeEvent
 ): boolean {
+  if (event.tipo === 'calendario_atualizado') {
+    return true;
+  }
   if (client.perfil === Perfil.TECH_LEAD || client.perfil === Perfil.TV) {
     return true;
   }

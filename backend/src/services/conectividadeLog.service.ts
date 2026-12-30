@@ -45,7 +45,12 @@ export function classificarStatusHttpConectividade(
   if (httpStatus === 401 || httpStatus === 403) {
     return StatusConectividade.ERRO_AUTENTICACAO;
   }
-  if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504) {
+  if (
+    httpStatus === 429 ||
+    httpStatus === 502 ||
+    httpStatus === 503 ||
+    httpStatus === 504
+  ) {
     return StatusConectividade.INDISPONIVEL;
   }
   return StatusConectividade.ERRO;

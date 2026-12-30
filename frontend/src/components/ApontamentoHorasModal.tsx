@@ -26,6 +26,7 @@ import {
 export interface ApontamentoHorasModalProps {
   readonly atividadesComArtia: Atividade[];
   readonly atividadeInicial?: Atividade | null;
+  readonly dataInicial?: string | null;
   readonly artiaContexto: ArtiaContextResult | null;
   readonly onUpdated?: () => void;
   readonly onClose: () => void;
@@ -76,6 +77,7 @@ function hojeSaoPaulo(): string {
 export const ApontamentoHorasModal: React.FC<ApontamentoHorasModalProps> = ({
   atividadesComArtia,
   atividadeInicial,
+  dataInicial,
   artiaContexto,
   onUpdated,
   onClose,
@@ -83,7 +85,9 @@ export const ApontamentoHorasModal: React.FC<ApontamentoHorasModalProps> = ({
   const [atividadeId, setAtividadeId] = useState(
     atividadeInicial?.id ?? atividadesComArtia[0]?.id ?? ''
   );
-  const [dataApontamento, setDataApontamento] = useState(hojeSaoPaulo);
+  const [dataApontamento, setDataApontamento] = useState(
+    () => (dataInicial && /^\d{4}-\d{2}-\d{2}$/.test(dataInicial) ? dataInicial : hojeSaoPaulo())
+  );
   const [horaInicio, setHoraInicio] = useState('09:00');
   const [horaFim, setHoraFim] = useState('10:00');
 
@@ -343,6 +347,7 @@ export const ApontamentoHorasModal: React.FC<ApontamentoHorasModalProps> = ({
         const res = await api.apontarHorasDiretoArtia(artiaActivityId, payload);
         setDescricao('');
         setComentarioAtividade('');
+        setAutorizadoPor('');
         setJustificativa('');
         await carregarHistorico(atividadeSelecionada);
         onUpdated?.();
@@ -366,6 +371,7 @@ export const ApontamentoHorasModal: React.FC<ApontamentoHorasModalProps> = ({
         const res = await api.criarApontamentoHoras(atividadeSelecionada.id, payload);
         setDescricao('');
         setComentarioAtividade('');
+        setAutorizadoPor('');
         setJustificativa('');
         await carregarHistorico(atividadeSelecionada);
         onUpdated?.();

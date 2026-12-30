@@ -207,6 +207,22 @@ export interface ArtiaLiveTimeEntry {
   status: string | null;
 }
 
+export interface ArtiaCommentNotifiableUser {
+  userId: number;
+  name: string;
+  naAtividade: boolean;
+}
+
+export interface ArtiaActivityComment {
+  id: string;
+  content: string;
+  createdAt: string | null;
+  authorId: number | null;
+  authorName: string | null;
+  mentionedUsers: string[];
+  canDelete: boolean;
+}
+
 export interface ArtiaTimeEntriesPageResult {
   apontamentos: ArtiaLiveTimeEntry[];
   totalCount: number;
@@ -233,6 +249,19 @@ export interface ArtiaPendingActivity {
   linkGlpi: string | null;
   linkArtia: string;
   jaImportada: boolean;
+}
+
+export interface ArtiaCompletedActivity extends Omit<ArtiaPendingActivity, 'jaImportada'> {
+  dataConclusao: string | null;
+}
+
+export interface ArtiaCompletedPageResult {
+  accountId: number;
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+  atividades: ArtiaCompletedActivity[];
 }
 
 export interface ArtiaTeamMember {
@@ -457,6 +486,99 @@ export const ACAO_LOG_LABELS: Record<AcaoLog, string> = {
   SYNC_ARTIA_ERRO: 'Erro Sync Artia',
   APONTAMENTO_HORAS_ARTIA: 'Apontamento de Horas (Artia)',
 };
+
+export type TipoDiaCalendario =
+  | 'DIA_UTIL'
+  | 'MEIO_EXPEDIENTE'
+  | 'FERIADO'
+  | 'FIM_DE_SEMANA';
+
+export type TipoExcecaoCalendario =
+  | 'FERIADO'
+  | 'MEIO_EXPEDIENTE'
+  | 'DIA_UTIL_NORMAL';
+
+export type OrigemRegraDia = 'PADRAO' | 'AUTOMATICO' | 'MANUAL';
+
+export interface CalendarioApontamentoDia extends ArtiaLiveTimeEntry {
+  folderId: number | null;
+  destino: string;
+  emSprint: boolean;
+}
+
+export interface CalendarioDiaCalculado {
+  data: string; // AAAA-MM-DD
+  dia: number;
+  diaSemana: number; // 0=Dom..6=Sab
+  tipoDia: TipoDiaCalendario;
+  horasEsperadas: number;
+  descricao: string | null;
+  origemRegra: OrigemRegraDia;
+  ehHoje: boolean;
+  excecaoId: string | null;
+  horasApontadas: number;
+  apontamentos: CalendarioApontamentoDia[];
+}
+
+export interface CalendarioDivisaoTipo {
+  trabalho: number;
+  horaExtra: number;
+  ausencia: number;
+  outros: number;
+}
+
+export interface CalendarioDivisaoDestino {
+  destino: string;
+  horas: number;
+  emSprint: boolean;
+}
+
+export interface CalendarioResumoHoras {
+  totalHoras: number;
+  totalLancamentos: number;
+  porTipo: CalendarioDivisaoTipo;
+  porDestino: CalendarioDivisaoDestino[];
+  horasEsperadasMes: number;
+  horasEsperadasAteHoje: number;
+  percentualMes: number;
+  percentualAteHoje: number;
+  saldoMes: number;
+  saldoAteHoje: number;
+}
+
+export interface CalendarioMembroEquipeResumo extends CalendarioResumoHoras {
+  usuarioId: string | null;
+  artiaUserId: number;
+  nome: string;
+}
+
+export interface CalendarioMensalResponse {
+  calendario: {
+    mesAno: string;
+    ano: number;
+    mes: number;
+    dataInicio: string;
+    dataFim: string;
+    hojeIso: string;
+    horasDiaUtilPadrao: number;
+    horasMeioExpedientePadrao: number;
+    horasEsperadasMes: number;
+    horasEsperadasAteHoje: number;
+    diasUteis: number;
+    diasMeioExpediente: number;
+    diasFeriado: number;
+    diasFimDeSemana: number;
+    dias: CalendarioDiaCalculado[];
+  };
+  usuarioAlvo: {
+    usuarioId: string | null;
+    artiaUserId: number | null;
+    nome: string;
+    ehProprioUsuario: boolean;
+  };
+  resumo: CalendarioResumoHoras;
+  equipeResumo: CalendarioMembroEquipeResumo[] | null;
+}
 
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';

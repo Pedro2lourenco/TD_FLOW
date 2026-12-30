@@ -17,6 +17,7 @@ import {
   ARTIA_READ_ONLY_MSG,
   alterarStatusAtividadeArtia,
   apagarApontamentoNoArtia,
+  apagarComentarioAtividadeArtia,
   apontarHorasDiretoNoArtia,
   atualizarApontamentoNoArtia,
   buildArtiaActivityUrl,
@@ -26,10 +27,13 @@ import {
   extrairIdAtividadeArtia,
   listarApontamentosAtividadeArtia,
   listarApontamentosContaArtia,
+  listarAtividadesConcluidasArtia,
   listarAtividadesEquipeArtia,
   listarAtividadesPendentesArtia,
+  listarComentariosAtividadeArtia,
   listarHorasSprintsArtia,
   listarPastasArtia,
+  listarUsuariosNotificaveisAtividadeArtia,
   mapArtiaStatusToLocal,
   obterMetadadosArtia,
   resolverUsuarioArtia,
@@ -73,6 +77,11 @@ const comentarioArtiaSchema = z.object({
     .trim()
     .min(1, 'Informe o texto do comentário.')
     .max(2000, 'Comentário muito longo (máximo 2000 caracteres).'),
+  notificarUserIds: z
+    .array(z.coerce.number().int().positive('ID de usuário para notificação inválido.'))
+    .max(30, 'Máximo de 30 usuários notificados por comentário.')
+    .optional()
+    .default([]),
 });
 
 const statusArtiaSchema = z.object({
@@ -735,7 +744,9 @@ router.get(
     }
 
     const linkArtia = buildArtiaActivityUrl(accountId, activityId);
-    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia);
+    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia, {
+      permitirConcluidas: true,
+    });
     if (erroAcesso) {
       res.status(403).json({ error: erroAcesso });
       return;
@@ -801,7 +812,9 @@ router.post(
     }
 
     const linkArtia = buildArtiaActivityUrl(accountId, activityId, parsed.data.folderId);
-    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia);
+    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia, {
+      permitirConcluidas: true,
+    });
     if (erroAcesso) {
       res.status(403).json({ error: erroAcesso });
       return;
@@ -913,7 +926,62 @@ router.post(
   })
 );
 
-// POST /api/artia/atividades/:activityId/comentarios — adicionar comentário direto no Artia
+// GET /api/artia/atividades/:activityId/comentarios — listar comentários da atividade no Artia (somente leitura)
+router.get(
+  '/atividades/:activityId/comentarios',
+  requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD),
+  asyncHandler(async (req, res) => {
+    const activityId = String(req.params.activityId);
+    if (!/^\d+$/.test(activityId)) {
+      res.status(400).json({ error: 'ID da atividade no Artia deve ser numérico.' });
+      return;
+    }
+
+    const user = req.user!;
+    const accountId = Number.parseInt(env.ARTIA_ACCOUNT_ID, 10);
+    if (!Number.isInteger(accountId) || accountId <= 0) {
+      res.status(500).json({ error: 'ARTIA_ACCOUNT_ID não configurado no backend.' });
+      return;
+    }
+
+    const linkArtia = buildArtiaActivityUrl(accountId, activityId);
+    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia, {
+      permitirConcluidas: true,
+    });
+    if (erroAcesso) {
+      res.status(403).json({ error: erroAcesso });
+      return;
+    }
+
+    try {
+      const artiaUser = await resolverUsuarioArtia({
+        email: user.email,
+        nome: user.nome,
+      }).catch(() => null);
+      const [resultado, usuariosNotificaveis] = await Promise.all([
+        listarComentariosAtividadeArtia(activityId, {
+          currentArtiaUserId: artiaUser?.userId ?? null,
+        }),
+        listarUsuariosNotificaveisAtividadeArtia(
+          activityId,
+          artiaUser?.userId ?? null
+        ).catch(() => []),
+      ]);
+      res.json({
+        ...resultado,
+        usuariosNotificaveis,
+      });
+    } catch (err) {
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível consultar os comentários desta atividade no Artia.';
+      res.status(502).json({ error: sanitizeString(rawMsg) });
+    }
+  })
+);
+
+// POST /api/artia/atividades/:activityId/comentarios — adicionar comentário direto no Artia (com menção/notificação opcional)
 router.post(
   '/atividades/:activityId/comentarios',
   requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD),
@@ -945,7 +1013,9 @@ router.post(
     }
 
     const linkArtia = buildArtiaActivityUrl(accountId, activityId);
-    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia);
+    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia, {
+      permitirConcluidas: true,
+    });
     if (erroAcesso) {
       res.status(403).json({ error: erroAcesso });
       return;
@@ -956,6 +1026,7 @@ router.post(
         artiaActivityId: activityId,
         comentario: parsed.data.comentario,
         ator: { nome: user.nome, email: user.email },
+        notificarUserIds: parsed.data.notificarUserIds,
       });
 
       const localMatch = await buscarAtividadeLocalVinculada(activityId, user);
@@ -969,6 +1040,7 @@ router.post(
             origem: 'ARTIA_COMENTARIO',
             artiaActivityId: activityId,
             commentId: result.commentId,
+            notificadosCount: parsed.data.notificarUserIds.length,
           },
         });
       }
@@ -983,11 +1055,94 @@ router.post(
 
       res.status(201).json({ sucesso: true, commentId: result.commentId });
     } catch (err) {
+      const statusCode =
+        typeof (err as { statusCode?: number }).statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 502;
       const rawMsg =
         err instanceof Error
           ? err.message
           : 'Não foi possível enviar o comentário ao Artia.';
-      res.status(502).json({ error: sanitizeString(rawMsg) });
+      res.status(statusCode).json({ error: sanitizeString(rawMsg) });
+    }
+  })
+);
+
+// DELETE /api/artia/atividades/:activityId/comentarios/:commentId — excluir comentário próprio no Artia
+router.delete(
+  '/atividades/:activityId/comentarios/:commentId',
+  requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD),
+  asyncHandler(async (req, res) => {
+    const activityId = String(req.params.activityId);
+    const commentId = String(req.params.commentId);
+    if (!/^\d+$/.test(activityId) || !/^\d+$/.test(commentId)) {
+      res.status(400).json({ error: 'IDs da atividade e do comentário no Artia devem ser numéricos.' });
+      return;
+    }
+
+    if (env.ARTIA_READ_ONLY) {
+      res.status(409).json({ error: ARTIA_READ_ONLY_MSG });
+      return;
+    }
+
+    const user = req.user!;
+    const accountId = Number.parseInt(env.ARTIA_ACCOUNT_ID, 10);
+    if (!Number.isInteger(accountId) || accountId <= 0) {
+      res.status(500).json({ error: 'ARTIA_ACCOUNT_ID não configurado no backend.' });
+      return;
+    }
+
+    const linkArtia = buildArtiaActivityUrl(accountId, activityId);
+    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia, {
+      permitirConcluidas: true,
+    });
+    if (erroAcesso) {
+      res.status(403).json({ error: erroAcesso });
+      return;
+    }
+
+    try {
+      const result = await apagarComentarioAtividadeArtia({
+        artiaActivityId: activityId,
+        commentId,
+        ator: { nome: user.nome, email: user.email },
+      });
+
+      const localMatch = await buscarAtividadeLocalVinculada(activityId, user);
+      if (localMatch) {
+        await registrarLog({
+          atividadeId: localMatch.id,
+          usuarioId: user.id,
+          acao: AcaoLog.ATUALIZACAO,
+          valorAnterior: { artiaActivityId: activityId, commentId },
+          valorNovo: {
+            origem: 'EXCLUSAO_COMENTARIO_ARTIA',
+            artiaActivityId: activityId,
+            commentId,
+            excluido: true,
+          },
+        });
+      }
+
+      emitRealtimeEvent({
+        tipo: 'artia_atualizado',
+        atividadeId: localMatch?.id,
+        artiaActivityId: activityId,
+        destinatariosIds: coletarDestinatariosLocal(user.id, localMatch),
+        origemUsuarioId: user.id,
+      });
+
+      res.json({ sucesso: true, deletedId: result.deletedId });
+    } catch (err) {
+      const statusCode =
+        typeof (err as { statusCode?: number }).statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 502;
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível excluir o comentário no Artia.';
+      res.status(statusCode).json({ error: sanitizeString(rawMsg) });
     }
   })
 );
@@ -1024,7 +1179,9 @@ router.patch(
     }
 
     const linkArtia = buildArtiaActivityUrl(accountId, activityId, parsed.data.folderId);
-    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia);
+    const erroAcesso = await verificarAcessoAtividadeArtia(user, linkArtia, {
+      permitirConcluidas: true,
+    });
     if (erroAcesso) {
       res.status(403).json({ error: erroAcesso });
       return;
@@ -1075,6 +1232,73 @@ router.patch(
           : 'Não foi possível atualizar o status no Artia.';
       const statusCode = /não encontrado/i.test(rawMsg) ? 400 : 502;
       res.status(statusCode).json({ error: sanitizeString(rawMsg) });
+    }
+  })
+);
+
+// GET /api/artia/concluidas — últimas atividades concluídas ordenadas por data de conclusão (paginadas 10 em 10)
+// COLABORADOR vê estritamente as suas; TECH_LEAD vê da conta ou filtra por ?usuarioId=<uuid>
+router.get(
+  '/concluidas',
+  requireRole(Perfil.COLABORADOR, Perfil.TECH_LEAD),
+  asyncHandler(async (req, res) => {
+    const user = req.user!;
+    const pageRaw =
+      typeof req.query.page === 'string' ? Number.parseInt(req.query.page, 10) : 1;
+    const page = Number.isInteger(pageRaw) && pageRaw >= 1 && pageRaw <= 100 ? pageRaw : 1;
+
+    let pageSize = 10;
+    if (typeof req.query.pageSize === 'string' && req.query.pageSize.trim()) {
+      const psRaw = Number.parseInt(req.query.pageSize, 10);
+      if (!Number.isInteger(psRaw) || psRaw < 1 || psRaw > 25) {
+        res.status(400).json({ error: 'Parâmetro pageSize deve ser um inteiro entre 1 e 25.' });
+        return;
+      }
+      pageSize = psRaw;
+    }
+
+    const busca = typeof req.query.busca === 'string' ? req.query.busca.trim() : '';
+    if (busca.length > 120) {
+      res.status(400).json({ error: 'Busca muito longa (máximo 120 caracteres).' });
+      return;
+    }
+    const forceRefresh = req.query.refresh === '1';
+
+    let alvoUsuario: { email?: string | null; nome: string } | null = null;
+    if (user.perfil === Perfil.COLABORADOR) {
+      alvoUsuario = { email: user.email, nome: user.nome };
+    } else if (typeof req.query.usuarioId === 'string' && req.query.usuarioId.trim()) {
+      const requestedId = req.query.usuarioId.trim();
+      if (!isValidUuid(requestedId)) {
+        res.status(400).json({ error: 'Parâmetro usuarioId inválido.' });
+        return;
+      }
+      const alvo = await prisma.usuario.findUnique({
+        where: { id: requestedId },
+        select: { id: true, nome: true, email: true, ativo: true, perfil: true },
+      });
+      if (!alvo || !alvo.ativo || alvo.perfil === Perfil.TV) {
+        res.status(404).json({ error: 'Colaborador não encontrado ou inativo.' });
+        return;
+      }
+      alvoUsuario = { email: alvo.email, nome: alvo.nome };
+    }
+
+    try {
+      const resultado = await listarAtividadesConcluidasArtia({
+        alvoUsuario,
+        page,
+        pageSize,
+        busca: busca || null,
+        forceRefresh,
+      });
+      res.json(resultado);
+    } catch (err) {
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível consultar as atividades concluídas no Artia.';
+      res.status(502).json({ error: sanitizeString(rawMsg) });
     }
   })
 );

@@ -1,5 +1,8 @@
 import {
   ApontamentoHoras,
+  ArtiaActivityComment,
+  ArtiaCommentNotifiableUser,
+  ArtiaCompletedPageResult,
   ArtiaContextResult,
   ArtiaFolderSummary,
   ArtiaLiveTimeEntry,
@@ -9,8 +12,10 @@ import {
   ArtiaTimeEntriesPageResult,
   Atividade,
   AtividadeLog,
+  CalendarioMensalResponse,
   ConectividadeIntegracoesResumo,
   Painel,
+  TipoExcecaoCalendario,
   Usuario,
 } from './types';
 
@@ -258,13 +263,30 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  comentarAtividadeArtia: (artiaActivityId: string, comentario: string) =>
+  listarComentariosAtividadeArtia: (artiaActivityId: string) =>
+    request<{
+      comentarios: ArtiaActivityComment[];
+      totalCount: number;
+      usuariosNotificaveis: ArtiaCommentNotifiableUser[];
+    }>(`/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/comentarios`),
+
+  comentarAtividadeArtia: (
+    artiaActivityId: string,
+    comentario: string,
+    notificarUserIds: number[] = []
+  ) =>
     request<{ sucesso: boolean; commentId: string | null }>(
       `/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/comentarios`,
       {
         method: 'POST',
-        body: JSON.stringify({ comentario }),
+        body: JSON.stringify({ comentario, notificarUserIds }),
       }
+    ),
+
+  apagarComentarioAtividadeArtia: (artiaActivityId: string, commentId: string) =>
+    request<{ sucesso: boolean; deletedId: string }>(
+      `/api/artia/atividades/${encodeURIComponent(artiaActivityId)}/comentarios/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' }
     ),
 
   alterarStatusAtividadeArtia: (
@@ -285,6 +307,27 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  listarConcluidasArtia: (
+    filters: {
+      page?: number;
+      pageSize?: number;
+      busca?: string;
+      usuarioId?: string;
+      forceRefresh?: boolean;
+    } = {}
+  ) => {
+    const params = new URLSearchParams();
+    if (filters.page && filters.page > 1) params.set('page', String(filters.page));
+    if (filters.pageSize) params.set('pageSize', String(filters.pageSize));
+    if (filters.busca?.trim()) params.set('busca', filters.busca.trim());
+    if (filters.usuarioId) params.set('usuarioId', filters.usuarioId);
+    if (filters.forceRefresh) params.set('refresh', '1');
+    const qs = params.toString();
+    return request<ArtiaCompletedPageResult>(
+      `/api/artia/concluidas${qs ? `?${qs}` : ''}`
+    );
+  },
 
   listarPendentesArtia: (usuarioId?: string) => {
     const qs = usuarioId ? `?usuarioId=${encodeURIComponent(usuarioId)}` : '';
@@ -397,6 +440,54 @@ export const api = {
       {
         method: 'PATCH',
         body: JSON.stringify(payload),
+      }
+    ),
+
+  obterCalendarioMensal: (
+    params: {
+      mesAno?: string;
+      usuarioId?: string;
+      artiaUserId?: number;
+      refresh?: boolean;
+    } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.mesAno) qs.set('mesAno', params.mesAno);
+    if (params.usuarioId) qs.set('usuarioId', params.usuarioId);
+    if (params.artiaUserId) qs.set('artiaUserId', String(params.artiaUserId));
+    if (params.refresh) qs.set('refresh', '1');
+    const s = qs.toString();
+    return request<CalendarioMensalResponse>(
+      `/api/calendario/mensal${s ? `?${s}` : ''}`
+    );
+  },
+
+  salvarExcecaoCalendario: (
+    data: string,
+    payload: {
+      tipo: TipoExcecaoCalendario;
+      nome: string;
+      horasEsperadas?: number;
+    }
+  ) =>
+    request<{
+      excecao: {
+        id: string;
+        data: string;
+        tipo: TipoExcecaoCalendario;
+        nome: string;
+        horasEsperadas: number;
+      };
+    }>(`/api/calendario/excecoes/${encodeURIComponent(data)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  removerExcecaoCalendario: (data: string) =>
+    request<{ ok: boolean; data: string }>(
+      `/api/calendario/excecoes/${encodeURIComponent(data)}`,
+      {
+        method: 'DELETE',
       }
     ),
 };

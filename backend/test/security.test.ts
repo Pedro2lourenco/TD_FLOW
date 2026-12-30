@@ -181,6 +181,14 @@ before(async () => {
       create: registra('apontamentoHoras.create', () => ({ id: 'novo' })),
       updateMany: registra('apontamentoHoras.updateMany', () => ({ count: proximoUpdateManyCount })),
     },
+    calendarioExcecao: {
+      findMany: registra('calendarioExcecao.findMany', () => []),
+      upsert: registra('calendarioExcecao.upsert', ({ create }) => ({
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        ...create,
+      })),
+      deleteMany: registra('calendarioExcecao.deleteMany', () => ({ count: 1 })),
+    },
     tokenCadastro: {
       findFirst: registra('tokenCadastro.findFirst', () => codigoAtivo),
     },
@@ -1575,5 +1583,1259 @@ test('busca no Artia: COLABORADOR só pesquisa as atividades em que participa', 
     globalThis.fetch = fetchOriginal;
     env.ARTIA_API_TOKEN = tokenOriginal;
     invalidarCacheArtia();
+  }
+});
+
+test('apontarHorasDiretoNoArtia limpa Autorizado_por via updateTimeEntry quando createTimeEntry preenche 1ª opção da lista', async () => {
+  const { env } = await import('../src/config/env');
+  const {
+    apontarHorasDiretoNoArtia,
+    resetarCircuitBreakerArtia,
+    invalidarCacheArtia,
+  } = await import('../src/services/artia.service');
+  const fetchOriginal = globalThis.fetch;
+  const tokenOriginal = env.ARTIA_API_TOKEN;
+
+  const mutacoes: Array<{ op: string; variables: any }> = [];
+  let createAutRetorno = 'Adiel Batista';
+  let updateAutRetorno: string | Error = '';
+
+  globalThis.fetch = (async (_url: any, init: any) => {
+    const body = JSON.parse(init.body);
+    const query: string = body.query ?? '';
+    if (query.includes('ArtiaFlowSyncMetadata')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            cfTime: {
+              customFields: [
+                {
+                  id: '1001',
+                  hash: 'hash-tipo',
+                  tableLabel: 'Tipo de Apontamento',
+                  format: 'select',
+                  kind: 'field',
+                  required: true,
+                  multiple: false,
+                  options: ['Período de Trabalho', 'Hora Extra', 'Ausência'],
+                },
+                {
+                  id: '1002',
+                  hash: 'hash-aut',
+                  tableLabel: 'Autorizado_por',
+                  format: 'select',
+                  kind: 'field',
+                  required: false,
+                  multiple: false,
+                  options: ['Adiel Batista', 'Fabiany Arruda'],
+                },
+              ],
+            },
+            statuses: [],
+          },
+        })
+      );
+    }
+    if (query.includes('ListArtiaOrgUsers')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingOrganizationUsers: [
+              { id: '1', userId: 7, name: 'Maria', email: 'maria@emp.local', suspended: false },
+            ],
+          },
+        })
+      );
+    }
+    if (query.includes('RegisterFlowSyncTimeEntry')) {
+      mutacoes.push({ op: 'create', variables: body.variables });
+      return new Response(
+        JSON.stringify({
+          data: {
+            createTimeEntry: {
+              id: '999001',
+              customField: [
+                { hashField: 'hash-tipo', value: 'Período de Trabalho' },
+                { hashField: 'hash-aut', value: createAutRetorno },
+              ],
+            },
+          },
+        })
+      );
+    }
+    if (query.includes('SyncArtiaTimeEntryAuthorizer')) {
+      mutacoes.push({ op: 'update', variables: body.variables });
+      if (updateAutRetorno instanceof Error) {
+        return new Response(JSON.stringify({ errors: [{ message: updateAutRetorno.message }] }));
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            updateTimeEntry: {
+              id: body.variables.id,
+              customField: [
+                { hashField: 'hash-tipo', value: 'Período de Trabalho' },
+                { hashField: 'hash-aut', value: updateAutRetorno },
+              ],
+            },
+          },
+        })
+      );
+    }
+    return new Response(JSON.stringify({ data: {} }));
+  }) as typeof fetch;
+
+  env.ARTIA_API_TOKEN = 'token-de-teste';
+  resetarCircuitBreakerArtia();
+  invalidarCacheArtia();
+
+  try {
+    // 1) Período de Trabalho: createTimeEntry simula o bug do Artia devolvendo "Adiel Batista";
+    // o serviço dispara updateTimeEntry com value: "" e zera sem avisos.
+    const rNormal = await apontarHorasDiretoNoArtia({
+      usuario: { id: COLAB.id, nome: 'Maria', email: 'maria@emp.local' },
+      artiaActivityId: '34318922',
+      dataApontamento: '2026-12-30',
+      horaInicio: '08:00',
+      horaFim: '12:00',
+      horas: 4,
+      descricao: 'Trabalho em período normal',
+      tipoApontamento: 'Período de Trabalho',
+      autorizadoPor: null,
+      justificativa: null,
+      comentarioAtividade: null,
+      customStatusId: null,
+    });
+    assert.equal(rNormal.artiaTimeEntryId, '999001');
+    assert.deepEqual(rNormal.avisos, []);
+    assert.deepEqual(
+      mutacoes.map((m) => m.op),
+      ['create', 'update']
+    );
+    assert.deepEqual(mutacoes[1].variables.customField, [
+      { hashField: 'hash-tipo', value: 'Período de Trabalho' },
+      { hashField: 'hash-aut', value: '' },
+    ]);
+
+    // 2) Hora Extra com autorizador escolhido e gravado corretamente: não dispara update extra.
+    mutacoes.length = 0;
+    createAutRetorno = 'Fabiany Arruda';
+    const rExtraOk = await apontarHorasDiretoNoArtia({
+      usuario: { id: COLAB.id, nome: 'Maria', email: 'maria@emp.local' },
+      artiaActivityId: '34318922',
+      dataApontamento: '2026-12-30',
+      horaInicio: '18:00',
+      horaFim: '19:00',
+      horas: 1,
+      descricao: 'Hora extra autorizada',
+      tipoApontamento: 'Hora Extra',
+      autorizadoPor: 'Fabiany Arruda',
+      justificativa: 'Implantação',
+      comentarioAtividade: null,
+      customStatusId: null,
+    });
+    assert.equal(rExtraOk.artiaTimeEntryId, '999001');
+    assert.deepEqual(rExtraOk.avisos, []);
+    assert.deepEqual(
+      mutacoes.map((m) => m.op),
+      ['create']
+    );
+
+    // 3) Se o ajuste pós-criação falhar por erro de rede/API, preserva o ID criado e retorna aviso (sem duplicar horas).
+    mutacoes.length = 0;
+    createAutRetorno = 'Adiel Batista';
+    updateAutRetorno = new Error('timeout temporário');
+    const rComAviso = await apontarHorasDiretoNoArtia({
+      usuario: { id: COLAB.id, nome: 'Maria', email: 'maria@emp.local' },
+      artiaActivityId: '34318922',
+      dataApontamento: '2026-12-30',
+      horaInicio: '13:00',
+      horaFim: '17:00',
+      horas: 4,
+      descricao: 'Teste de falha no ajuste do autorizador',
+      tipoApontamento: 'Período de Trabalho',
+      autorizadoPor: null,
+      justificativa: null,
+      comentarioAtividade: null,
+      customStatusId: null,
+    });
+    assert.equal(rComAviso.artiaTimeEntryId, '999001');
+    assert.equal(rComAviso.avisos.length, 1);
+    assert.match(rComAviso.avisos[0], /Autorizado_por/);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    env.ARTIA_API_TOKEN = tokenOriginal;
+    invalidarCacheArtia();
+  }
+});
+
+test('GET /api/artia/atividades/:id/comentarios aplica RBAC/anti-IDOR e sanitiza HTML retornado pelo Artia', async () => {
+  const { env } = await import('../src/config/env');
+  const {
+    limparHtmlComentarioArtia,
+    resetarCircuitBreakerArtia,
+    invalidarCacheArtia,
+  } = await import('../src/services/artia.service');
+
+  assert.equal(
+    limparHtmlComentarioArtia('<p>Olá&nbsp;equipe<br/>Linha 2</p><script>alert(1)</script>'),
+    'Olá equipe\nLinha 2'
+  );
+
+  // Sem autenticação, TV e ID não numérico
+  assert.equal((await fetch(`${base}/api/artia/atividades/999/comentarios`)).status, 401);
+  assert.equal(
+    (await fetch(`${base}/api/artia/atividades/999/comentarios`, comoUsuario(TV))).status,
+    403
+  );
+  assert.equal(
+    (await fetch(`${base}/api/artia/atividades/abc/comentarios`, comoUsuario(LEAD))).status,
+    400
+  );
+
+  // COLABORADOR sem confirmação de participação no Artia -> 403 (fail-closed)
+  assert.equal(
+    (await fetch(`${base}/api/artia/atividades/999/comentarios`, comoUsuario(OUTRO))).status,
+    403
+  );
+
+  const fetchOriginal = globalThis.fetch;
+  const tokenOriginal = env.ARTIA_API_TOKEN;
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith(base)) return fetchOriginal(url, init);
+    return new Response(
+      JSON.stringify({
+        data: {
+          listingComments: {
+            totalCount: 1,
+            items: [
+              {
+                id: '5078380',
+                content: '<p>Deploy &amp; validação OK<br>Sem erros.</p><script>x()</script>',
+                createdAt: '2026-12-30T12:00:00Z',
+                author: { id: '7', name: 'Maria' },
+              },
+            ],
+          },
+        },
+      })
+    );
+  }) as typeof fetch;
+
+  env.ARTIA_API_TOKEN = 'token-de-teste';
+  resetarCircuitBreakerArtia();
+  invalidarCacheArtia();
+  try {
+    const rLead = await fetch(
+      `${base}/api/artia/atividades/34318922/comentarios`,
+      comoUsuario(LEAD)
+    );
+    assert.equal(rLead.status, 200);
+    const body = (await rLead.json()) as {
+      totalCount: number;
+      comentarios: Array<{ id: string; content: string; authorName: string | null }>;
+    };
+    assert.equal(body.totalCount, 1);
+    assert.equal(body.comentarios[0].id, '5078380');
+    assert.equal(body.comentarios[0].authorName, 'Maria');
+    assert.equal(body.comentarios[0].content, 'Deploy & validação OK\nSem erros.');
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    env.ARTIA_API_TOKEN = tokenOriginal;
+    invalidarCacheArtia();
+  }
+});
+
+test('GET /api/artia/concluidas pagina 10 em 10 por data de conclusão, isola COLABORADOR e libera interação apenas se participante', async () => {
+  const { env } = await import('../src/config/env');
+  const {
+    verificarAcessoAtividadeArtia,
+    resetarCircuitBreakerArtia,
+    invalidarCacheArtia,
+  } = await import('../src/services/artia.service');
+
+  // RBAC e validação de parâmetros
+  assert.equal((await fetch(`${base}/api/artia/concluidas`)).status, 401);
+  assert.equal((await fetch(`${base}/api/artia/concluidas`, comoUsuario(TV))).status, 403);
+  assert.equal(
+    (await fetch(`${base}/api/artia/concluidas?pageSize=50`, comoUsuario(LEAD))).status,
+    400
+  );
+  assert.equal(
+    (await fetch(`${base}/api/artia/concluidas?usuarioId=invalido`, comoUsuario(LEAD))).status,
+    400
+  );
+
+  const fetchOriginal = globalThis.fetch;
+  const tokenOriginal = env.ARTIA_API_TOKEN;
+  const queriesConcluidas: any[] = [];
+  let showActRetorno: any = null;
+
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith(base)) return fetchOriginal(url, init);
+    const body = JSON.parse(init.body);
+    const query: string = body.query ?? '';
+    if (query.includes('ArtiaFlowSyncMetadata')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            cfTime: { customFields: [] },
+            statuses: [
+              { id: '175336', statusName: 'Concluído', status: 'true' },
+              { id: '175337', statusName: 'Em Andamento', status: 'false' },
+            ],
+          },
+        })
+      );
+    }
+    if (query.includes('ListArtiaOrgUsers')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingOrganizationUsers: [
+              {
+                id: '1',
+                userId: 77,
+                name: 'Teste',
+                email: `${OUTRO.id}@t.local`,
+                suspended: false,
+                participants: [{ accountId: 123, state: 'active' }],
+              },
+            ],
+          },
+        })
+      );
+    }
+    if (query.includes('ListCompletedArtiaActivities')) {
+      queriesConcluidas.push(body.variables);
+      const fakeActs = Array.from({ length: 12 }, (_, idx) => ({
+        id: String(5000 - idx),
+        title: `Entrega #${idx + 1}`,
+        status: true,
+        actualEnd: `2026-12-${String(25 - idx).padStart(2, '0')}`,
+        customStatusEnteredAt: `2026-12-${String(25 - idx).padStart(2, '0')} 15:00:00`,
+        updatedAt: `2026-12-${String(25 - idx).padStart(2, '0')} 15:00:00`,
+        actualEffort: 2.5,
+        folderId: null,
+        customStatus: { id: '175336', statusName: 'Concluído' },
+        responsible: { id: '77', name: 'Teste' },
+      }));
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingActivitiesV2: {
+              totalCount: 12,
+              totalPages: 1,
+              activities: fakeActs,
+            },
+          },
+        })
+      );
+    }
+    if (query.includes('ListPendingArtiaActivities')) {
+      return new Response(
+        JSON.stringify({ data: { listingActivitiesV2: { totalPages: 1, activities: [] } } })
+      );
+    }
+    if (query.includes('VerifyArtiaActivityParticipant')) {
+      return new Response(JSON.stringify({ data: { showActivity: showActRetorno } }));
+    }
+    return new Response(JSON.stringify({ data: {} }));
+  }) as typeof fetch;
+
+  env.ARTIA_API_TOKEN = 'token-de-teste';
+  resetarCircuitBreakerArtia();
+  invalidarCacheArtia();
+
+  try {
+    // TECH_LEAD página 1 (10 itens) e página 2 (2 itens restantes)
+    const rP1 = await fetch(
+      `${base}/api/artia/concluidas?page=1&pageSize=10&refresh=1`,
+      comoUsuario(LEAD)
+    );
+    assert.equal(rP1.status, 200);
+    const p1 = (await rP1.json()) as {
+      page: number;
+      pageSize: number;
+      totalCount: number;
+      totalPages: number;
+      atividades: Array<{ artiaActivityId: string; dataConclusao: string | null }>;
+    };
+    assert.equal(p1.page, 1);
+    assert.equal(p1.pageSize, 10);
+    assert.equal(p1.totalCount, 12);
+    assert.equal(p1.totalPages, 2);
+    assert.equal(p1.atividades.length, 10);
+    assert.equal(p1.atividades[0].dataConclusao, '2026-12-25');
+
+    const rP2 = await fetch(
+      `${base}/api/artia/concluidas?page=2&pageSize=10`,
+      comoUsuario(LEAD)
+    );
+    assert.equal(rP2.status, 200);
+    const p2 = (await rP2.json()) as { atividades: Array<{ artiaActivityId: string }> };
+    assert.equal(p2.atividades.length, 2);
+    assert.equal(p2.atividades[0].artiaActivityId, '4990');
+
+    // COLABORADOR mesmo tentando passar ?usuarioId=LEAD fica travado no próprio userId (77)
+    queriesConcluidas.length = 0;
+    const rColab = await fetch(
+      `${base}/api/artia/concluidas?usuarioId=${LEAD.id}&refresh=1`,
+      comoUsuario(OUTRO)
+    );
+    assert.equal(rColab.status, 200);
+    assert.deepEqual(queriesConcluidas[0]?.filter?.participantUserIds, [77]);
+
+    // verificarAcessoAtividadeArtia com permitirConcluidas: libera se participante, nega se terceiro
+    const colabUser = {
+      perfil: 'COLABORADOR' as const,
+      nome: 'Teste',
+      email: `${OUTRO.id}@t.local`,
+    };
+    showActRetorno = {
+      id: '5000',
+      responsible: { id: '999' },
+      participants: [{ id: '77', email: `${OUTRO.id}@t.local` }],
+    };
+    assert.equal(
+      await verificarAcessoAtividadeArtia(
+        colabUser,
+        'https://app.artia.com/a/123/activities/5000',
+        { permitirConcluidas: true }
+      ),
+      null
+    );
+
+    showActRetorno = {
+      id: '5001',
+      responsible: { id: '999' },
+      participants: [{ id: '888', email: 'terceiro@t.local' }],
+    };
+    assert.notEqual(
+      await verificarAcessoAtividadeArtia(
+        colabUser,
+        'https://app.artia.com/a/123/activities/5001',
+        { permitirConcluidas: true }
+      ),
+      null
+    );
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    env.ARTIA_API_TOKEN = tokenOriginal;
+    invalidarCacheArtia();
+  }
+});
+
+test('comentários no Artia suportam notificar usuários validados e exclusão estritamente pelo autor', async () => {
+  const { env } = await import('../src/config/env');
+  const { resetarCircuitBreakerArtia, invalidarCacheArtia } = await import(
+    '../src/services/artia.service'
+  );
+
+  // RBAC e validações em DELETE
+  assert.equal((await fetch(`${base}/api/artia/atividades/999/comentarios/123`, { method: 'DELETE' })).status, 401);
+  assert.equal(
+    (await fetch(`${base}/api/artia/atividades/999/comentarios/123`, comoUsuario(TV, { method: 'DELETE' }))).status,
+    403
+  );
+  assert.equal(
+    (await fetch(`${base}/api/artia/atividades/999/comentarios/abc`, comoUsuario(LEAD, { method: 'DELETE' }))).status,
+    400
+  );
+
+  env.ARTIA_READ_ONLY = true;
+  try {
+    assert.equal(
+      (await fetch(`${base}/api/artia/atividades/999/comentarios/123`, comoUsuario(LEAD, { method: 'DELETE' }))).status,
+      409
+    );
+  } finally {
+    env.ARTIA_READ_ONLY = false;
+  }
+
+  const fetchOriginal = globalThis.fetch;
+  const tokenOriginal = env.ARTIA_API_TOKEN;
+  const createCalls: any[] = [];
+  const destroyCalls: any[] = [];
+
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith(base)) return fetchOriginal(url, init);
+    const body = JSON.parse(init.body);
+    const query: string = body.query ?? '';
+
+    if (query.includes('ListArtiaOrgUsers')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingOrganizationUsers: [
+              {
+                id: '1',
+                userId: 77,
+                name: 'Lead Teste',
+                email: `${LEAD.id}@t.local`,
+                suspended: false,
+                participants: [{ accountId: 123, state: 'active' }],
+              },
+              {
+                id: '2',
+                userId: 88,
+                name: 'Colega Ativo',
+                email: 'colega.ativo@t.local',
+                suspended: false,
+                participants: [{ accountId: 123, state: 'active' }],
+              },
+              {
+                id: '3',
+                userId: 99,
+                name: 'Usuario Suspenso',
+                email: 'suspenso@t.local',
+                suspended: true,
+                participants: [{ accountId: 123, state: 'active' }],
+              },
+            ],
+          },
+        })
+      );
+    }
+    if (query.includes('ListActivityParticipantsForNotify')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            showActivity: {
+              communityId: 123,
+              responsible: { id: '77' },
+              participants: [{ id: '88' }],
+            },
+          },
+        })
+      );
+    }
+    if (query.includes('ListArtiaActivityComments')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingComments: {
+              totalCount: 2,
+              items: [
+                {
+                  id: '501',
+                  content: 'Meu comentário',
+                  createdAt: '2026-12-30T12:00:00Z',
+                  author: { id: '77', name: 'Lead Teste' },
+                  mentionedUsers: [{ id: '88', name: 'Colega Ativo' }],
+                },
+                {
+                  id: '502',
+                  content: 'Comentário do colega',
+                  createdAt: '2026-12-30T11:00:00Z',
+                  author: { id: '88', name: 'Colega Ativo' },
+                  mentionedUsers: [],
+                },
+              ],
+            },
+          },
+        })
+      );
+    }
+    if (query.includes('CreateArtiaActivityComment')) {
+      createCalls.push(body.variables);
+      return new Response(JSON.stringify({ data: { createComment: { id: '503' } } }));
+    }
+    if (query.includes('DestroyArtiaActivityComment')) {
+      destroyCalls.push(body.variables);
+      return new Response(JSON.stringify({ data: { destroyComment: { id: body.variables.id } } }));
+    }
+    return new Response(JSON.stringify({ data: {} }));
+  }) as typeof fetch;
+
+  env.ARTIA_API_TOKEN = 'token-de-teste';
+  resetarCircuitBreakerArtia();
+  invalidarCacheArtia();
+  // Força atualização do cache interno de orgUsers via listarConcluidasArtia(refresh=1)
+  await fetch(`${base}/api/artia/concluidas?usuarioId=${OUTRO.id}&refresh=1`, comoUsuario(LEAD)).catch(
+    () => {}
+  );
+
+  try {
+    // 1) GET devolve mentionedUsers, canDelete (true só no comentário do autor) e usuariosNotificaveis sem expor email
+    const rGet = await fetch(
+      `${base}/api/artia/atividades/34318922/comentarios`,
+      comoUsuario(LEAD)
+    );
+    assert.equal(rGet.status, 200);
+    const getBody = (await rGet.json()) as {
+      comentarios: Array<{ id: string; canDelete: boolean; mentionedUsers: string[] }>;
+      usuariosNotificaveis: Array<Record<string, unknown>>;
+    };
+    assert.equal(getBody.comentarios.find((c) => c.id === '501')?.canDelete, true);
+    assert.equal(getBody.comentarios.find((c) => c.id === '502')?.canDelete, false);
+    assert.deepEqual(getBody.comentarios.find((c) => c.id === '501')?.mentionedUsers, [
+      'Colega Ativo',
+    ]);
+    assert.equal(getBody.usuariosNotificaveis.length, 1);
+    assert.equal(getBody.usuariosNotificaveis[0].userId, 88);
+    assert.equal(getBody.usuariosNotificaveis[0].naAtividade, true);
+    assert.equal('email' in getBody.usuariosNotificaveis[0], false);
+
+    // 2) POST envia users: [...] validados para o Artia e rejeita usuário suspenso com 400
+    const rPostOk = await fetch(
+      `${base}/api/artia/atividades/34318922/comentarios`,
+      comoUsuario(LEAD, {
+        method: 'POST',
+        body: JSON.stringify({
+          comentario: 'Favor validar',
+          notificarUserIds: [88],
+        }),
+      })
+    );
+    assert.equal(rPostOk.status, 201);
+    assert.deepEqual(createCalls[0]?.users, ['colega.ativo@t.local']);
+
+    const rPostSuspenso = await fetch(
+      `${base}/api/artia/atividades/34318922/comentarios`,
+      comoUsuario(LEAD, {
+        method: 'POST',
+        body: JSON.stringify({
+          comentario: 'Tentativa notificar suspenso',
+          notificarUserIds: [99],
+        }),
+      })
+    );
+    assert.equal(rPostSuspenso.status, 400);
+
+    // 3) DELETE bloqueia comentário de outro autor (403) e comentário fora da atividade (404), mas exclui o próprio (200)
+    const rDelAlheio = await fetch(
+      `${base}/api/artia/atividades/34318922/comentarios/502`,
+      comoUsuario(LEAD, { method: 'DELETE' })
+    );
+    assert.equal(rDelAlheio.status, 403);
+
+    const rDelOutroItem = await fetch(
+      `${base}/api/artia/atividades/34318922/comentarios/999999`,
+      comoUsuario(LEAD, { method: 'DELETE' })
+    );
+    assert.equal(rDelOutroItem.status, 404);
+
+    const rDelProprio = await fetch(
+      `${base}/api/artia/atividades/34318922/comentarios/501`,
+      comoUsuario(LEAD, { method: 'DELETE' })
+    );
+    assert.equal(rDelProprio.status, 200);
+    assert.equal(destroyCalls.length, 1);
+    assert.equal(destroyCalls[0].id, 501);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    env.ARTIA_API_TOKEN = tokenOriginal;
+    invalidarCacheArtia();
+  }
+});
+
+test('resiliência Artia: fila limita concorrência em 3, retry ocorre apenas em query e 429 com Retry-After abre circuit breaker', async () => {
+  const { env } = await import('../src/config/env');
+  const {
+    buscarAtividadesArtia,
+    comentarAtividadeArtia,
+    invalidarCacheArtia,
+    obterEstadoResilienciaArtia,
+    obterMetadadosArtia,
+    resetarCircuitBreakerArtia,
+    verificarConexaoArtia,
+  } = await import('../src/services/artia.service');
+  const { classificarStatusHttpConectividade } = await import(
+    '../src/services/conectividadeLog.service'
+  );
+  const { StatusConectividade } = await import('@prisma/client');
+
+  assert.equal(classificarStatusHttpConectividade(429), StatusConectividade.INDISPONIVEL);
+
+  const fetchOriginal = globalThis.fetch;
+  const tokenOriginal = env.ARTIA_API_TOKEN;
+  env.ARTIA_API_TOKEN = 'token-de-teste';
+  resetarCircuitBreakerArtia();
+  invalidarCacheArtia(true);
+
+  let emVoo = 0;
+  let pico = 0;
+  let modo: 'concorrencia' | 'retry_query' | 'mutation_503' | 'rate_429' | 'health_ok' =
+    'concorrencia';
+  let tentativas = 0;
+
+  globalThis.fetch = (async (_url: any, init: any) => {
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    const q = String(body.query ?? '');
+    tentativas += 1;
+
+    if (modo === 'concorrencia') {
+      emVoo += 1;
+      pico = Math.max(pico, emVoo);
+      await new Promise((r) => setTimeout(r, 25));
+      emVoo -= 1;
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingActivitiesV2: { activities: [{ id: '1', title: 'Ok', folderId: 1 }] },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (modo === 'retry_query') {
+      if (tentativas === 1) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            cfTime: { customFields: [] },
+            statuses: [{ id: '10', statusName: 'Em andamento', status: false }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (modo === 'mutation_503') {
+      if (q.includes('ListArtiaOrgUsers')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              listingOrganizationUsers: [
+                { id: '1', userId: 77, name: 'Lead', email: 'lead@t.local', suspended: false },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (q.includes('ResolveArtiaActivityAccount')) {
+        return new Response(
+          JSON.stringify({ data: { showActivity: { id: '34318922', communityId: 123 } } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Service Unavailable', { status: 503 });
+    }
+
+    if (modo === 'rate_429') {
+      return new Response('Too Many Requests', {
+        status: 429,
+        headers: { 'Retry-After': '30' },
+      });
+    }
+
+    return new Response(JSON.stringify({ data: { __typename: 'Query' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    // 1) Concorrência: 8 buscas simultâneas nunca ultrapassam 3 em voo
+    const lead = { perfil: 'TECH_LEAD' as const, nome: 'Lead', email: 'lead@t.local' };
+    await Promise.all(
+      Array.from({ length: 8 }, (_, idx) => buscarAtividadesArtia(lead, `Busca ${idx}`))
+    );
+    assert.equal(pico, 3);
+
+    // 2) Query faz retry automático após 1 erro 503 transitório e recupera
+    modo = 'retry_query';
+    tentativas = 0;
+    const meta = await obterMetadadosArtia(true);
+    assert.equal(tentativas, 2);
+    assert.equal(meta.customStatuses.length, 1);
+
+    // 3) Mutation NUNCA faz retry em 503 (evita duplicar comentário/apontamento)
+    invalidarCacheArtia(true);
+    modo = 'mutation_503';
+    tentativas = 0;
+    await assert.rejects(
+      () =>
+        comentarAtividadeArtia({
+          artiaActivityId: '34318922',
+          accountId: 123,
+          comentario: 'Não pode duplicar',
+          ator: { nome: 'Lead', email: 'lead@t.local' },
+        }),
+      /503/
+    );
+    // 1 ListArtiaOrgUsers + 1 CreateArtiaActivityComment (sem retry na mutation)
+    assert.equal(tentativas, 2);
+
+    // 4) HTTP 429 com Retry-After >= 5s abre o circuit breaker imediatamente
+    resetarCircuitBreakerArtia();
+    invalidarCacheArtia(true);
+    modo = 'rate_429';
+    tentativas = 0;
+    await assert.rejects(() => obterMetadadosArtia(true), /429/);
+    assert.equal(tentativas, 1);
+    assert.equal(obterEstadoResilienciaArtia().circuitoAberto, true);
+
+    // Enquanto circuito está aberto, nova chamada falha rápido sem tocar no Artia
+    tentativas = 0;
+    await assert.rejects(() => obterMetadadosArtia(true), /pausa automática/i);
+    assert.equal(tentativas, 0);
+
+    // 5) Sonda de conectividade bem-sucedida fecha/cura o circuit breaker
+    modo = 'health_ok';
+    const health = await verificarConexaoArtia();
+    assert.equal(health.conectado, true);
+    assert.equal(obterEstadoResilienciaArtia().circuitoAberto, false);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    env.ARTIA_API_TOKEN = tokenOriginal;
+    resetarCircuitBreakerArtia();
+    invalidarCacheArtia(true);
+  }
+});
+
+test('resiliência Artia: stale-on-error devolve último snapshot válido em 503/circuito aberto, mas propaga erro 400', async () => {
+  const { env } = await import('../src/config/env');
+  const {
+    invalidarCacheArtia,
+    listarAtividadesPendentesArtia,
+    obterMetadadosArtia,
+    resetarCircuitBreakerArtia,
+  } = await import('../src/services/artia.service');
+
+  const fetchOriginal = globalThis.fetch;
+  const tokenOriginal = env.ARTIA_API_TOKEN;
+  env.ARTIA_API_TOKEN = 'token-de-teste';
+  resetarCircuitBreakerArtia();
+  invalidarCacheArtia(true);
+
+  let statusResposta = 200;
+  globalThis.fetch = (async (_url: any, init: any) => {
+    if (statusResposta !== 200) {
+      return new Response('Erro simulado', { status: statusResposta });
+    }
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    const q = String(body.query ?? '');
+    if (q.includes('ArtiaFlowSyncMetadata')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            cfTime: { customFields: [] },
+            statuses: [{ id: '10', statusName: 'Em andamento', status: false }],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (q.includes('ListArtiaOrgUsers')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingOrganizationUsers: [
+              {
+                id: '1',
+                userId: 77,
+                name: 'Pedro Teste',
+                email: 'pedro@t.local',
+                suspended: false,
+                participants: [{ accountId: 123, state: 'active' }],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (q.includes('ListPendingArtiaActivities')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingActivitiesV2: {
+              totalPages: 1,
+              activities: [
+                {
+                  id: '9001',
+                  title: 'Atividade em cache',
+                  status: false,
+                  folderId: 50,
+                  customStatus: { id: '10', statusName: 'Em andamento' },
+                  responsible: { id: '77', name: 'Pedro Teste' },
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ data: {} }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    // 1) Aquece o cache com Artia saudável
+    const metaOk = await obterMetadadosArtia(true);
+    assert.equal(metaOk.customStatuses[0]?.statusName, 'Em andamento');
+    const pendOk = await listarAtividadesPendentesArtia(
+      { email: 'pedro@t.local', nome: 'Pedro Teste' },
+      true
+    );
+    assert.equal(pendOk.atividades.length, 1);
+    assert.equal(pendOk.atividades[0]?.artiaActivityId, '9001');
+
+    // 2) Artia cai com 503: mesmo em refresh, devolve o último snapshot válido em vez de quebrar a tela
+    statusResposta = 503;
+    const metaStale = await obterMetadadosArtia(true);
+    assert.equal(metaStale.customStatuses[0]?.statusName, 'Em andamento');
+    const pendStale = await listarAtividadesPendentesArtia(
+      { email: 'pedro@t.local', nome: 'Pedro Teste' },
+      true
+    );
+    assert.equal(pendStale.atividades.length, 1);
+    assert.equal(pendStale.atividades[0]?.artiaActivityId, '9001');
+
+    // 3) Erro não-transitório (HTTP 400) NÃO é mascarado pelo stale-on-error
+    resetarCircuitBreakerArtia();
+    statusResposta = 400;
+    await assert.rejects(() => obterMetadadosArtia(true), /HTTP 400/);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    env.ARTIA_API_TOKEN = tokenOriginal;
+    resetarCircuitBreakerArtia();
+    invalidarCacheArtia(true);
+  }
+});
+
+test('calendário mensal calcula horas esperadas com feriados (Nacional + PE/Recife), fins de semana, meio expediente e ajustes manuais', async () => {
+  const { calcularCalendarioMes, obterRegrasAutomaticasAno } = await import(
+    '../src/services/calendario.service'
+  );
+  const { TipoExcecaoCalendario } = await import('@prisma/client');
+
+  const regras2026 = obterRegrasAutomaticasAno(2026);
+  // Feriados móveis 2026 (Páscoa em 05/04/2026) + PE/Recife
+  assert.equal(regras2026.get('2026-02-17')?.tipo, 'FERIADO'); // Terça de Carnaval
+  assert.equal(regras2026.get('2026-02-18')?.tipo, 'MEIO_EXPEDIENTE'); // Quarta de Cinzas (4h)
+  assert.equal(regras2026.get('2026-03-06')?.tipo, 'FERIADO'); // Data Magna PE
+  assert.equal(regras2026.get('2026-04-03')?.tipo, 'FERIADO'); // Sexta-feira Santa
+  assert.equal(regras2026.get('2026-06-04')?.tipo, 'FERIADO'); // Corpus Christi
+  assert.equal(regras2026.get('2026-06-24')?.tipo, 'FERIADO'); // São João Recife/PE
+  assert.equal(regras2026.get('2026-07-16')?.tipo, 'FERIADO'); // N. Sra. do Carmo Recife
+  assert.equal(regras2026.get('2026-12-08')?.tipo, 'FERIADO'); // N. Sra. da Conceição Recife
+
+  // Dezembro/2026: 31 dias -> 8 sáb/dom, 2 feriados úteis (08/12 ter, 25/12 sex), 2 meios expedientes (24/12 qui, 31/12 qui), 19 dias úteis (8h)
+  // Total esperado = 19 * 8 + 2 * 4 = 160h
+  const dez = calcularCalendarioMes('12/2026', [], '2026-12-30');
+  assert.equal(dez.diasFimDeSemana, 8);
+  assert.equal(dez.diasFeriado, 2);
+  assert.equal(dez.diasMeioExpediente, 2);
+  assert.equal(dez.diasUteis, 19);
+  assert.equal(dez.horasEsperadasMes, 160);
+  assert.equal(dez.horasEsperadasAteHoje, 156); // Falta apenas 31/12 (4h)
+
+  // Override manual pelo Tech Lead: adiciona 1 meio expediente em 2026-12-10 (-4h) e torna 2026-12-08 dia útil normal (+8h)
+  const dezAjustado = calcularCalendarioMes(
+    '12/2026',
+    [
+      {
+        data: '2026-12-10',
+        tipo: TipoExcecaoCalendario.MEIO_EXPEDIENTE,
+        nome: 'Expediente reduzido',
+        horasEsperadas: 4,
+      },
+      {
+        data: '2026-12-08',
+        tipo: TipoExcecaoCalendario.DIA_UTIL_NORMAL,
+        nome: 'Compensação',
+        horasEsperadas: 8,
+      },
+    ],
+    '2026-12-30'
+  );
+  assert.equal(dezAjustado.horasEsperadasMes, 164);
+  assert.equal(
+    dezAjustado.dias.find((d) => d.data === '2026-12-10')?.origemRegra,
+    'MANUAL'
+  );
+});
+
+test('GET /api/calendario/mensal e exceções aplicam RBAC/anti-IDOR e agregam barra de progresso + divisões por tipo e destino', async () => {
+  // 1) Anônimo (401), TV (403), COLABORADOR tentando ver colega (403)
+  assert.equal((await fetch(`${base}/api/calendario/mensal?mesAno=12/2026`)).status, 401);
+  assert.equal(
+    (await fetch(`${base}/api/calendario/mensal?mesAno=12/2026`, comoUsuario(TV))).status,
+    403
+  );
+  assert.equal(
+    (
+      await fetch(
+        `${base}/api/calendario/mensal?mesAno=12/2026&usuarioId=${OUTRO.id}`,
+        comoUsuario(COLAB)
+      )
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await fetch(
+        `${base}/api/calendario/mensal?mesAno=12/2026&artiaUserId=99`,
+        comoUsuario(COLAB)
+      )
+    ).status,
+    403
+  );
+
+  // 2) Exceções de calendário (feriado/meio expediente) são exclusivas do TECH_LEAD
+  assert.equal(
+    (
+      await fetch(`${base}/api/calendario/excecoes/2026-12-10`, comoUsuario(COLAB, {
+        method: 'PUT',
+        body: JSON.stringify({ tipo: 'FERIADO', nome: 'Teste' }),
+      }))
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await fetch(`${base}/api/calendario/excecoes/2026-12-10`, comoUsuario(COLAB, {
+        method: 'DELETE',
+      }))
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await fetch(`${base}/api/calendario/excecoes/data-invalida`, comoUsuario(LEAD, {
+        method: 'PUT',
+        body: JSON.stringify({ tipo: 'FERIADO', nome: 'Teste' }),
+      }))
+    ).status,
+    400
+  );
+  assert.equal(
+    (
+      await fetch(`${base}/api/calendario/excecoes/2026-12-10`, comoUsuario(LEAD, {
+        method: 'PUT',
+        body: JSON.stringify({
+          tipo: 'MEIO_EXPEDIENTE',
+          nome: 'Expediente reduzido',
+          horasEsperadas: 4,
+        }),
+      }))
+    ).status,
+    200
+  );
+  assert.equal(
+    (
+      await fetch(`${base}/api/calendario/excecoes/2026-12-10`, comoUsuario(LEAD, {
+        method: 'DELETE',
+      }))
+    ).status,
+    200
+  );
+
+  // 3) Resumo mensal: COLABORADOR vê apenas seus dados (equipeResumo=null) e TECH_LEAD vê barra + divisões da equipe
+  const { env } = await import('../src/config/env');
+  const { invalidarCacheArtia, resetarCircuitBreakerArtia } = await import(
+    '../src/services/artia.service'
+  );
+  const fetchOriginal = globalThis.fetch;
+  const tokenOriginal = env.ARTIA_API_TOKEN;
+  env.ARTIA_API_TOKEN = 'token-de-teste';
+  resetarCircuitBreakerArtia();
+  invalidarCacheArtia(true);
+
+  const hashTipo = 'hash-tipo-apontamento';
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith(base)) {
+      return fetchOriginal(url, init);
+    }
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    const q = String(body.query ?? '');
+    if (q.includes('ListArtiaOrgUsers')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingOrganizationUsers: [
+              {
+                id: '1',
+                userId: 71,
+                name: 'Colab Um',
+                email: `${COLAB.id}@t.local`,
+                suspended: false,
+                participants: [{ accountId: 123, state: 'active' }],
+              },
+              {
+                id: '2',
+                userId: 72,
+                name: 'Lead Um',
+                email: `${LEAD.id}@t.local`,
+                suspended: false,
+                participants: [{ accountId: 123, state: 'active' }],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (q.includes('ArtiaFlowSyncMetadata')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            cfTime: {
+              customFields: [
+                {
+                  id: '1',
+                  hash: hashTipo,
+                  tableLabel: 'Tipo de Apontamento',
+                  format: 'select',
+                  kind: 'FIELD',
+                  required: true,
+                  multiple: false,
+                  options: ['Período de Trabalho', 'Hora Extra', 'Ausência'],
+                },
+              ],
+            },
+            statuses: [],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (q.includes('ListArtiaTeams')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingTeams: [
+              {
+                id: 't1',
+                name: 'Time TD',
+                responsible: { id: '72', name: 'Lead Um' },
+                members: [
+                  { id: '71', name: 'Colab Um' },
+                  { id: '72', name: 'Lead Um' },
+                ],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (q.includes('ShowFolderForTimeEntry')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            showFolder: {
+              id: '500',
+              name: 'Sprint 12/2026',
+              path: 'Projetos > Cliente Recife > Sprints > Sprint 12/2026',
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (q.includes('ShowArtiaActivityTitle')) {
+      return new Response(
+        JSON.stringify({
+          data: { showActivity: { title: 'Painel Mensal', folderId: 500 } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (q.includes('ListMonthCalendarTimeEntries')) {
+      const ownerFilter = body.variables?.filter?.ownerUserIds as number[] | undefined;
+      const todas = [
+        {
+          id: '901',
+          activityId: 1001,
+          folderId: 500,
+          userId: 71,
+          dateAt: '2026-12-10',
+          startTime: '08:00',
+          endTime: '12:00',
+          duration: 4,
+          observation: 'Trabalho manhã',
+          customField: [{ hashField: hashTipo, value: 'Período de Trabalho' }],
+        },
+        {
+          id: '902',
+          activityId: 1001,
+          folderId: 500,
+          userId: 71,
+          dateAt: '2026-12-10',
+          startTime: '18:00',
+          endTime: '20:00',
+          duration: 2,
+          observation: 'Deploy extra',
+          customField: [{ hashField: hashTipo, value: 'Hora Extra' }],
+        },
+        {
+          id: '903',
+          activityId: 1001,
+          folderId: 500,
+          userId: 72,
+          dateAt: '2026-12-11',
+          startTime: '08:00',
+          endTime: '16:00',
+          duration: 8,
+          observation: 'Revisão arquitetura',
+          customField: [{ hashField: hashTipo, value: 'Período de Trabalho' }],
+        },
+      ];
+      const filtradas = ownerFilter
+        ? todas.filter((t) => ownerFilter.includes(t.userId))
+        : todas;
+      return new Response(
+        JSON.stringify({
+          data: {
+            listingTimeEntriesV2: {
+              totalPages: 1,
+              timeEntries: filtradas,
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ data: {} }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const rColab = await fetch(
+      `${base}/api/calendario/mensal?mesAno=12/2026&refresh=1`,
+      comoUsuario(COLAB)
+    );
+    assert.equal(rColab.status, 200);
+    const bodyColab = (await rColab.json()) as any;
+    assert.equal(bodyColab.equipeResumo, null);
+    assert.equal(bodyColab.resumo.totalHoras, 6);
+    assert.equal(bodyColab.resumo.horasEsperadasMes, 160);
+    assert.equal(bodyColab.resumo.porTipo.trabalho, 4);
+    assert.equal(bodyColab.resumo.porTipo.horaExtra, 2);
+    assert.equal(bodyColab.resumo.porDestino[0]?.destino, 'Cliente Recife');
+
+    const rLead = await fetch(
+      `${base}/api/calendario/mensal?mesAno=12/2026&refresh=1`,
+      comoUsuario(LEAD)
+    );
+    assert.equal(rLead.status, 200);
+    const bodyLead = (await rLead.json()) as any;
+    assert.ok(Array.isArray(bodyLead.equipeResumo));
+    assert.equal(bodyLead.equipeResumo.length, 2);
+    const colabNoLead = bodyLead.equipeResumo.find((m: any) => m.artiaUserId === 71);
+    assert.equal(colabNoLead.totalHoras, 6);
+    assert.equal(colabNoLead.porTipo.trabalho, 4);
+    assert.equal(colabNoLead.porTipo.horaExtra, 2);
+    assert.equal(colabNoLead.porDestino[0]?.destino, 'Cliente Recife');
+    const leadNoLead = bodyLead.equipeResumo.find((m: any) => m.artiaUserId === 72);
+    assert.equal(leadNoLead.totalHoras, 8);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    env.ARTIA_API_TOKEN = tokenOriginal;
+    resetarCircuitBreakerArtia();
+    invalidarCacheArtia(true);
   }
 });
